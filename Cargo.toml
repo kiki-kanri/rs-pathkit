@@ -11,11 +11,17 @@ license = "MIT"
 readme = "./README.md"
 repository = "https://github.com/kiki-kanri/rs-pathkit"
 
-categories = ["filesystem"]
-keywords = [
+categories = [
+  "asynchronous",
   "filesystem",
+]
+
+keywords = [
+  "async",
+  "atomic-write",
+  "fs",
   "path",
-  "utils",
+  "pathlib",
 ]
 
 include = [
