@@ -1,5 +1,23 @@
 # Changelog
 
+## v4.0.3
+
+[compare changes](https://github.com/kiki-kanri/rs-pathkit/compare/v4.0.2...v4.0.3)
+
+### 🏡 Chore
+
+- Tighten lints, wrap comments and check feature combinations ([2ed98b5](https://github.com/kiki-kanri/rs-pathkit/commit/2ed98b5))
+- Merge Windows fix script into fix.sh and tidy package includes ([136308c](https://github.com/kiki-kanri/rs-pathkit/commit/136308c))
+- Refine crates.io categories and keywords ([82ab7f4](https://github.com/kiki-kanri/rs-pathkit/commit/82ab7f4))
+
+### 🎨 Styles
+
+- Wrap doc comment list items at 120 columns ([fc86643](https://github.com/kiki-kanri/rs-pathkit/commit/fc86643))
+
+### ❤️ Contributors
+
+- Kiki-kanri
+
 ## v4.0.2
 
 [compare changes](https://github.com/kiki-kanri/rs-pathkit/compare/v4.0.1...v4.0.2)
