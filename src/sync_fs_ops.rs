@@ -34,15 +34,15 @@ use crate::{
 /// Methods without their own docs wrap the std function they are named after (`copy_file` wraps
 /// [`fs::copy`], `open*` wrap [`File::open`] / [`OpenOptions::open`]). Rules shared by all methods:
 ///
-/// - Metadata and type checks follow symlinks, except `is_symlink_sync` and
-///   `symlink_metadata*`. Type checks return `Err` for a missing path, not `false`.
+/// - Metadata and type checks follow symlinks, except `is_symlink_sync` and `symlink_metadata*`. Type checks return
+///   `Err` for a missing path, not `false`.
 /// - Multi-step operations are not transactional; a failure can leave partial changes.
-/// - `read_dir_{entries,names_lossy,paths}_sync` return entries in filesystem iteration order and
-///   fail as a whole on the first iteration error.
-/// - `*_if_exists` methods map only [`io::ErrorKind::NotFound`] to `None` / `false`; other errors,
-///   such as a non-directory parent component, are returned.
-/// - JSON methods wrap filesystem failures with [`serde_json::Error::io`]; use
-///   [`serde_json::Error::io_error_kind`] to inspect them.
+/// - `read_dir_{entries,names_lossy,paths}_sync` return entries in filesystem iteration order and fail as a whole on
+///   the first iteration error.
+/// - `*_if_exists` methods map only [`io::ErrorKind::NotFound`] to `None` / `false`; other errors, such as a
+///   non-directory parent component, are returned.
+/// - JSON methods wrap filesystem failures with [`serde_json::Error::io`]; use [`serde_json::Error::io_error_kind`] to
+///   inspect them.
 pub trait SyncFsOps {
     /// Starts a replacement of `self` that is written through the returned [`AtomicWriter`] and
     /// becomes visible only on [`AtomicWriter::commit`]. Use it when the contents are streamed or
