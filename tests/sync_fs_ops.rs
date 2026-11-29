@@ -8,10 +8,7 @@ use std::{
     thread,
 };
 
-use anyhow::{
-    Result,
-    anyhow,
-};
+use anyhow::anyhow;
 use pathkit::{
     path,
     sync_fs_ops::{
@@ -29,7 +26,7 @@ use tempfile::{
 };
 
 #[test]
-fn copy_hard_link_to_and_rename_preserve_file_contents() -> Result<()> {
+fn copy_hard_link_to_and_rename_preserve_file_contents() -> anyhow::Result<()> {
     let temp_dir = tempdir()?;
     let source = path!(&temp_dir) / "a" / "b" / "source.txt";
 
@@ -49,7 +46,7 @@ fn copy_hard_link_to_and_rename_preserve_file_contents() -> Result<()> {
 
 #[cfg(unix)]
 #[test]
-fn symlink_to_stores_target_as_given_and_is_reported_as_symlink() -> Result<()> {
+fn symlink_to_stores_target_as_given_and_is_reported_as_symlink() -> anyhow::Result<()> {
     let temp_dir = tempdir()?;
     let target = path!(&temp_dir) / "missing.txt";
     let link = path!(&temp_dir) / "link.txt";
@@ -62,7 +59,7 @@ fn symlink_to_stores_target_as_given_and_is_reported_as_symlink() -> Result<()> 
 }
 
 #[test]
-fn read_if_exists_sync_returns_none_only_for_missing_file() -> Result<()> {
+fn read_if_exists_sync_returns_none_only_for_missing_file() -> anyhow::Result<()> {
     let temp_dir = tempdir()?;
     let file = path!(&temp_dir) / "file.txt";
 
@@ -75,7 +72,7 @@ fn read_if_exists_sync_returns_none_only_for_missing_file() -> Result<()> {
 
 #[cfg(unix)]
 #[test]
-fn if_exists_sync_methods_propagate_errors_other_than_not_found() -> Result<()> {
+fn if_exists_sync_methods_propagate_errors_other_than_not_found() -> anyhow::Result<()> {
     let temp_dir = tempdir()?;
     let file = path!(&temp_dir) / "file.txt";
     file.write_sync(b"content")?;
@@ -111,7 +108,7 @@ fn if_exists_sync_methods_propagate_errors_other_than_not_found() -> Result<()> 
 }
 
 #[test]
-fn read_to_string_if_exists_sync_returns_none_only_for_missing_file() -> Result<()> {
+fn read_to_string_if_exists_sync_returns_none_only_for_missing_file() -> anyhow::Result<()> {
     let temp_dir = tempdir()?;
     let file = path!(&temp_dir) / "file.txt";
 
@@ -130,7 +127,7 @@ fn read_to_string_if_exists_sync_returns_none_only_for_missing_file() -> Result<
 }
 
 #[test]
-fn remove_file_if_exists_sync_reports_whether_a_file_was_removed() -> Result<()> {
+fn remove_file_if_exists_sync_reports_whether_a_file_was_removed() -> anyhow::Result<()> {
     let temp_dir = tempdir()?;
     let file = path!(&temp_dir) / "file.txt";
 
@@ -144,7 +141,7 @@ fn remove_file_if_exists_sync_reports_whether_a_file_was_removed() -> Result<()>
 }
 
 #[test]
-fn metadata_if_exists_sync_methods_return_none_only_for_missing_path() -> Result<()> {
+fn metadata_if_exists_sync_methods_return_none_only_for_missing_path() -> anyhow::Result<()> {
     let temp_dir = tempdir()?;
     let file = path!(&temp_dir) / "file.txt";
 
@@ -162,7 +159,7 @@ fn metadata_if_exists_sync_methods_return_none_only_for_missing_path() -> Result
 
 #[cfg(unix)]
 #[test]
-fn dangling_symlink_has_symlink_metadata_but_no_metadata() -> Result<()> {
+fn dangling_symlink_has_symlink_metadata_but_no_metadata() -> anyhow::Result<()> {
     let temp_dir = tempdir()?;
     let link = path!(&temp_dir) / "link";
     link.symlink_to_sync(path!(&temp_dir) / "missing")?;
@@ -177,7 +174,7 @@ fn dangling_symlink_has_symlink_metadata_but_no_metadata() -> Result<()> {
 }
 
 #[test]
-fn touch_sync_creates_missing_file_without_creating_parents() -> Result<()> {
+fn touch_sync_creates_missing_file_without_creating_parents() -> anyhow::Result<()> {
     let temp_dir = tempdir()?;
     let file = path!(&temp_dir) / "touched.txt";
 
@@ -190,7 +187,7 @@ fn touch_sync_creates_missing_file_without_creating_parents() -> Result<()> {
 }
 
 #[test]
-fn touch_sync_updates_mtime_without_truncating() -> Result<()> {
+fn touch_sync_updates_mtime_without_truncating() -> anyhow::Result<()> {
     use std::{
         fs::File,
         time::SystemTime,
@@ -212,13 +209,13 @@ fn touch_sync_updates_mtime_without_truncating() -> Result<()> {
 }
 
 #[test]
-fn touch_sync_preserves_concurrently_written_content() -> Result<()> {
+fn touch_sync_preserves_concurrently_written_content() -> anyhow::Result<()> {
     let directory = tempdir()?;
     for index in 0..32 {
         let file = path!(&directory) / format!("touch-{index}.txt");
         let barrier = Barrier::new(5);
 
-        thread::scope(|scope| -> Result<()> {
+        thread::scope(|scope| -> anyhow::Result<()> {
             let handles: Vec<_> = (0..4)
                 .map(|_| {
                     scope.spawn(|| {
@@ -231,6 +228,10 @@ fn touch_sync_preserves_concurrently_written_content() -> Result<()> {
             barrier.wait();
             let write_result = fs::write(&file, b"preserved content");
             for handle in handles {
+                #[expect(
+                    clippy::map_err_ignore,
+                    reason = "The panic hook has already reported the panic payload."
+                )]
                 handle.join().map_err(|_| anyhow!("touch worker panicked"))??;
             }
 
@@ -246,7 +247,7 @@ fn touch_sync_preserves_concurrently_written_content() -> Result<()> {
 
 #[cfg(unix)]
 #[test]
-fn touch_sync_creates_target_of_dangling_symlink() -> Result<()> {
+fn touch_sync_creates_target_of_dangling_symlink() -> anyhow::Result<()> {
     let directory = tempdir()?;
     let target = path!(&directory) / "target.txt";
     let link = path!(&directory) / "link.txt";
@@ -260,7 +261,7 @@ fn touch_sync_creates_target_of_dangling_symlink() -> Result<()> {
 }
 
 #[test]
-fn empty_dir_sync_creates_missing_directory_with_parents() -> Result<()> {
+fn empty_dir_sync_creates_missing_directory_with_parents() -> anyhow::Result<()> {
     let temp_dir = tempdir()?;
     let path = path!(&temp_dir) / "missing" / "nested";
 
@@ -272,7 +273,7 @@ fn empty_dir_sync_creates_missing_directory_with_parents() -> Result<()> {
 }
 
 #[test]
-fn empty_dir_sync_removes_contents_but_keeps_directory() -> Result<()> {
+fn empty_dir_sync_removes_contents_but_keeps_directory() -> anyhow::Result<()> {
     let temp_dir = tempdir()?;
     let directory = path!(&temp_dir) / "target";
     fs::create_dir_all(&directory / "subdir" / "deep")?;
@@ -288,7 +289,7 @@ fn empty_dir_sync_removes_contents_but_keeps_directory() -> Result<()> {
 
 #[cfg(unix)]
 #[test]
-fn empty_dir_sync_removes_symlinks_without_removing_targets() -> Result<()> {
+fn empty_dir_sync_removes_symlinks_without_removing_targets() -> anyhow::Result<()> {
     let directory = tempdir()?;
     let external = tempdir()?;
     let target_file = path!(&external) / "keep.txt";
@@ -313,7 +314,7 @@ fn empty_dir_sync_removes_symlinks_without_removing_targets() -> Result<()> {
 
 #[cfg(windows)]
 #[test]
-fn empty_dir_sync_removes_windows_directory_symlinks() -> Result<()> {
+fn empty_dir_sync_removes_windows_directory_symlinks() -> anyhow::Result<()> {
     use std::{
         env,
         os::windows::fs::{
@@ -357,7 +358,7 @@ fn empty_dir_sync_removes_windows_directory_symlinks() -> Result<()> {
 }
 
 #[test]
-fn create_parent_dir_all_sync_creates_missing_ancestors() -> Result<()> {
+fn create_parent_dir_all_sync_creates_missing_ancestors() -> anyhow::Result<()> {
     let temp_dir = tempdir()?;
     let file = path!(&temp_dir) / "nested" / "parent" / "file.txt";
 
@@ -375,13 +376,13 @@ fn create_parent_dir_all_sync_creates_missing_ancestors() -> Result<()> {
 }
 
 #[test]
-fn create_parent_dir_all_sync_without_parent_is_a_no_op() -> Result<()> {
+fn create_parent_dir_all_sync_without_parent_is_a_no_op() -> anyhow::Result<()> {
     path!("").create_parent_dir_all_sync()?;
     Ok(())
 }
 
 #[test]
-fn write_atomic_sync_replaces_existing_file_and_leaves_no_temporary_file() -> Result<()> {
+fn write_atomic_sync_replaces_existing_file_and_leaves_no_temporary_file() -> anyhow::Result<()> {
     let temp_dir = tempdir()?;
     let path = path!(&temp_dir) / "config.json";
     path.write_sync(b"old")?;
@@ -394,7 +395,7 @@ fn write_atomic_sync_replaces_existing_file_and_leaves_no_temporary_file() -> Re
 }
 
 #[test]
-fn write_atomic_with_sync_prepares_empty_sibling_temporary_file() -> Result<()> {
+fn write_atomic_with_sync_prepares_empty_sibling_temporary_file() -> anyhow::Result<()> {
     let temp_dir = tempdir()?;
     let path = path!(&temp_dir) / "secret.key";
 
@@ -426,7 +427,7 @@ fn write_atomic_with_sync_prepares_empty_sibling_temporary_file() -> Result<()> 
 
 #[cfg(unix)]
 #[test]
-fn write_atomic_sync_keeps_existing_destination_mode() -> Result<()> {
+fn write_atomic_sync_keeps_existing_destination_mode() -> anyhow::Result<()> {
     use std::os::unix::fs::PermissionsExt;
 
     let temp_dir = tempdir()?;
@@ -443,7 +444,7 @@ fn write_atomic_sync_keeps_existing_destination_mode() -> Result<()> {
 }
 
 #[test]
-fn write_atomic_with_sync_removes_temporary_file_and_keeps_old_content_on_failure() -> Result<()> {
+fn write_atomic_with_sync_removes_temporary_file_and_keeps_old_content_on_failure() -> anyhow::Result<()> {
     let temp_dir = tempdir()?;
     let path = path!(&temp_dir) / "config.json";
     path.write_sync(b"old")?;
@@ -460,7 +461,7 @@ fn write_atomic_with_sync_removes_temporary_file_and_keeps_old_content_on_failur
 }
 
 #[test]
-fn write_atomic_with_sync_removes_temporary_file_on_panic() -> Result<()> {
+fn write_atomic_with_sync_removes_temporary_file_on_panic() -> anyhow::Result<()> {
     use std::panic::{
         AssertUnwindSafe,
         catch_unwind,
@@ -480,7 +481,7 @@ fn write_atomic_with_sync_removes_temporary_file_on_panic() -> Result<()> {
 
 #[cfg(unix)]
 #[test]
-fn write_atomic_sync_accepts_maximum_length_file_name() -> Result<()> {
+fn write_atomic_sync_accepts_maximum_length_file_name() -> anyhow::Result<()> {
     let temp_dir = tempdir()?;
     let path = path!(&temp_dir) / "a".repeat(255);
 
@@ -491,7 +492,7 @@ fn write_atomic_sync_accepts_maximum_length_file_name() -> Result<()> {
 }
 
 #[test]
-fn write_atomic_sync_rejects_path_without_file_name() -> Result<()> {
+fn write_atomic_sync_rejects_path_without_file_name() -> anyhow::Result<()> {
     let error = path!("/")
         .write_atomic_sync(b"data")
         .err()
@@ -502,7 +503,7 @@ fn write_atomic_sync_rejects_path_without_file_name() -> Result<()> {
 }
 
 #[test]
-fn persist_to_sync_replaces_destination_and_consumes_source() -> Result<()> {
+fn persist_to_sync_replaces_destination_and_consumes_source() -> anyhow::Result<()> {
     let temp_dir = tempdir()?;
     let src = path!(&temp_dir) / "prepared.tmp";
     let dest = path!(&temp_dir) / "dest.txt";
@@ -518,7 +519,7 @@ fn persist_to_sync_replaces_destination_and_consumes_source() -> Result<()> {
 }
 
 #[test]
-fn json_round_trips_through_unsized_value() -> Result<()> {
+fn json_round_trips_through_unsized_value() -> anyhow::Result<()> {
     #[derive(Debug, PartialEq, Serialize, Deserialize)]
     struct TestData {
         name: String,
@@ -546,7 +547,7 @@ fn json_round_trips_through_unsized_value() -> Result<()> {
 }
 
 #[test]
-fn read_json_sync_wraps_missing_file_as_io_error() -> Result<()> {
+fn read_json_sync_wraps_missing_file_as_io_error() -> anyhow::Result<()> {
     let temp_dir = tempdir()?;
     let missing = path!(&temp_dir) / "missing.json";
 
@@ -561,7 +562,7 @@ fn read_json_sync_wraps_missing_file_as_io_error() -> Result<()> {
 }
 
 #[test]
-fn write_json_pretty_sync_wraps_missing_parent_as_io_error() -> Result<()> {
+fn write_json_pretty_sync_wraps_missing_parent_as_io_error() -> anyhow::Result<()> {
     let temp_dir = tempdir()?;
     let file_path = path!(&temp_dir) / "missing" / "data.json";
 
@@ -577,7 +578,7 @@ fn write_json_pretty_sync_wraps_missing_parent_as_io_error() -> Result<()> {
 }
 
 #[test]
-fn read_dir_helpers_collect_all_entries() -> Result<()> {
+fn read_dir_helpers_collect_all_entries() -> anyhow::Result<()> {
     let temp_dir = tempdir()?;
     let directory = path!(&temp_dir);
     fs::write(&directory / "a.txt", "")?;
@@ -621,7 +622,7 @@ fn read_dir_helpers_collect_all_entries() -> Result<()> {
 
 #[cfg(unix)]
 #[test]
-fn special_file_type_checks_identify_only_their_type() -> Result<()> {
+fn special_file_type_checks_identify_only_their_type() -> anyhow::Result<()> {
     use std::{
         ffi::CString,
         io,
@@ -662,7 +663,7 @@ fn special_file_type_checks_identify_only_their_type() -> Result<()> {
 
 #[cfg(unix)]
 #[test]
-fn write_atomic_sync_replaces_symlink_and_creates_new_files_as_0600() -> Result<()> {
+fn write_atomic_sync_replaces_symlink_and_creates_new_files_as_0600() -> anyhow::Result<()> {
     use std::os::unix::fs::PermissionsExt;
 
     let temp_dir = tempdir()?;
@@ -684,7 +685,7 @@ fn write_atomic_sync_replaces_symlink_and_creates_new_files_as_0600() -> Result<
 
 #[cfg(windows)]
 #[test]
-fn write_atomic_sync_replaces_destination_held_open_by_reader() -> Result<()> {
+fn write_atomic_sync_replaces_destination_held_open_by_reader() -> anyhow::Result<()> {
     let temp_dir = tempdir()?;
     let path = path!(&temp_dir) / "config.json";
     path.write_sync(b"old")?;
@@ -700,7 +701,7 @@ fn write_atomic_sync_replaces_destination_held_open_by_reader() -> Result<()> {
 
 #[cfg(unix)]
 #[test]
-fn write_atomic_sync_replaces_a_self_referencing_symlink() -> Result<()> {
+fn write_atomic_sync_replaces_a_self_referencing_symlink() -> anyhow::Result<()> {
     let temp_dir = tempdir()?;
     let dest = path!(&temp_dir) / "dest";
     dest.symlink_to_sync("dest")?;
@@ -714,7 +715,7 @@ fn write_atomic_sync_replaces_a_self_referencing_symlink() -> Result<()> {
 
 #[cfg(unix)]
 #[test]
-fn persist_to_sync_rejects_a_symlink_source() -> Result<()> {
+fn persist_to_sync_rejects_a_symlink_source() -> anyhow::Result<()> {
     let temp_dir = tempdir()?;
     let data = path!(&temp_dir) / "data";
     data.write_sync(b"new")?;
@@ -735,7 +736,7 @@ fn persist_to_sync_rejects_a_symlink_source() -> Result<()> {
 
 #[cfg(unix)]
 #[test]
-fn write_atomic_sync_fails_before_replacing_when_parent_is_unreadable() -> Result<()> {
+fn write_atomic_sync_fails_before_replacing_when_parent_is_unreadable() -> anyhow::Result<()> {
     let temp_dir = tempdir()?;
     let parent = path!(&temp_dir) / "dir";
     parent.create_dir_sync()?;
@@ -760,7 +761,7 @@ fn write_atomic_sync_fails_before_replacing_when_parent_is_unreadable() -> Resul
 }
 
 #[test]
-fn failed_replace_keeps_destination_and_cleans_up() -> Result<()> {
+fn failed_replace_keeps_destination_and_cleans_up() -> anyhow::Result<()> {
     let temp_dir = tempdir()?;
     let directory = path!(&temp_dir);
     let dest = &directory / "dest";
@@ -783,7 +784,7 @@ fn failed_replace_keeps_destination_and_cleans_up() -> Result<()> {
 
 #[cfg(windows)]
 #[test]
-fn write_atomic_sync_gives_up_after_retrying_a_destination_without_delete_sharing() -> Result<()> {
+fn write_atomic_sync_gives_up_after_retrying_a_destination_without_delete_sharing() -> anyhow::Result<()> {
     use std::{
         os::windows::fs::OpenOptionsExt,
         time::Duration,
@@ -813,7 +814,7 @@ fn write_atomic_sync_gives_up_after_retrying_a_destination_without_delete_sharin
 }
 
 #[test]
-fn read_dir_if_exists_sync_returns_none_only_for_missing_directory() -> Result<()> {
+fn read_dir_if_exists_sync_returns_none_only_for_missing_directory() -> anyhow::Result<()> {
     let temp_dir = tempdir()?;
     let directory = path!(&temp_dir);
     (&directory / "a.txt").write_sync(b"")?;
@@ -831,7 +832,7 @@ fn read_dir_if_exists_sync_returns_none_only_for_missing_directory() -> Result<(
 }
 
 #[test]
-fn atomic_writer_publishes_streamed_contents_only_on_commit() -> Result<()> {
+fn atomic_writer_publishes_streamed_contents_only_on_commit() -> anyhow::Result<()> {
     let temp_dir = tempdir()?;
     let dest = path!(&temp_dir) / "dest";
     dest.write_sync(b"old")?;
@@ -847,7 +848,7 @@ fn atomic_writer_publishes_streamed_contents_only_on_commit() -> Result<()> {
 }
 
 #[test]
-fn atomic_writer_accepts_contents_written_by_path() -> Result<()> {
+fn atomic_writer_accepts_contents_written_by_path() -> anyhow::Result<()> {
     let temp_dir = tempdir()?;
     let dest = path!(&temp_dir) / "dest";
 
@@ -861,7 +862,7 @@ fn atomic_writer_accepts_contents_written_by_path() -> Result<()> {
 }
 
 #[test]
-fn atomic_writer_dropped_without_commit_keeps_destination() -> Result<()> {
+fn atomic_writer_dropped_without_commit_keeps_destination() -> anyhow::Result<()> {
     let temp_dir = tempdir()?;
     let dest = path!(&temp_dir) / "dest";
     dest.write_sync(b"old")?;
@@ -876,7 +877,7 @@ fn atomic_writer_dropped_without_commit_keeps_destination() -> Result<()> {
 }
 
 #[test]
-fn atomic_writer_commit_noclobber_refuses_existing_destination() -> Result<()> {
+fn atomic_writer_commit_noclobber_refuses_existing_destination() -> anyhow::Result<()> {
     let temp_dir = tempdir()?;
     let dest = path!(&temp_dir) / "dest";
 
@@ -898,7 +899,7 @@ fn atomic_writer_commit_noclobber_refuses_existing_destination() -> Result<()> {
 }
 
 #[test]
-fn write_json_pretty_atomic_sync_round_trips() -> Result<()> {
+fn write_json_pretty_atomic_sync_round_trips() -> anyhow::Result<()> {
     let temp_dir = tempdir()?;
     let path = path!(&temp_dir) / "config.json";
 
@@ -911,7 +912,7 @@ fn write_json_pretty_atomic_sync_round_trips() -> Result<()> {
 
 #[cfg(unix)]
 #[test]
-fn atomic_writer_keeps_temp_writable_by_path_and_applies_read_only_mode_at_commit() -> Result<()> {
+fn atomic_writer_keeps_temp_writable_by_path_and_applies_read_only_mode_at_commit() -> anyhow::Result<()> {
     use std::os::unix::fs::PermissionsExt;
 
     let temp_dir = tempdir()?;
@@ -930,7 +931,7 @@ fn atomic_writer_keeps_temp_writable_by_path_and_applies_read_only_mode_at_commi
 
 #[cfg(unix)]
 #[test]
-fn atomic_writer_keeps_mode_set_by_the_caller() -> Result<()> {
+fn atomic_writer_keeps_mode_set_by_the_caller() -> anyhow::Result<()> {
     use std::os::unix::fs::PermissionsExt;
 
     let temp_dir = tempdir()?;

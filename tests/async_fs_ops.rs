@@ -5,10 +5,7 @@ use std::{
     io,
 };
 
-use anyhow::{
-    Result,
-    anyhow,
-};
+use anyhow::anyhow;
 use pathkit::{
     async_fs_ops::AsyncFsOps,
     path,
@@ -16,12 +13,12 @@ use pathkit::{
 };
 use tempfile::tempdir;
 
-fn expect_error<T, E>(result: Result<T, E>) -> Result<E> {
+fn expect_error<T, E>(result: anyhow::Result<T, E>) -> anyhow::Result<E> {
     result.err().ok_or_else(|| anyhow!("expected an error"))
 }
 
 #[tokio::test]
-async fn rename_to_moves_file_and_returns_destination() -> Result<()> {
+async fn rename_to_moves_file_and_returns_destination() -> anyhow::Result<()> {
     let directory = tempdir()?;
     let source = path!(&directory) / "source.txt";
     let renamed = path!(&directory) / "renamed.txt";
@@ -34,7 +31,7 @@ async fn rename_to_moves_file_and_returns_destination() -> Result<()> {
 }
 
 #[tokio::test]
-async fn read_dir_entries_returns_usable_async_entries() -> Result<()> {
+async fn read_dir_entries_returns_usable_async_entries() -> anyhow::Result<()> {
     let directory = tempdir()?;
     let file = path!(&directory) / "file.txt";
     file.write(b"content").await?;
@@ -57,7 +54,7 @@ async fn read_dir_entries_returns_usable_async_entries() -> Result<()> {
 }
 
 #[tokio::test]
-async fn read_dir_names_and_paths_list_children() -> Result<()> {
+async fn read_dir_names_and_paths_list_children() -> anyhow::Result<()> {
     let directory = tempdir()?;
     (path!(&directory) / "a.txt").write(b"").await?;
     (path!(&directory) / "b").create_dir().await?;
@@ -83,7 +80,7 @@ async fn read_dir_names_and_paths_list_children() -> Result<()> {
 }
 
 #[tokio::test]
-async fn persist_to_replaces_destination() -> Result<()> {
+async fn persist_to_replaces_destination() -> anyhow::Result<()> {
     let directory = tempdir()?;
     let source = path!(&directory) / "prepared.tmp";
     let dest = path!(&directory) / "dest.txt";
@@ -98,7 +95,7 @@ async fn persist_to_replaces_destination() -> Result<()> {
 }
 
 #[tokio::test]
-async fn write_atomic_with_prepare_panic_surfaces_as_io_error_and_temporary_file_removed() -> Result<()> {
+async fn write_atomic_with_prepare_panic_surfaces_as_io_error_and_temporary_file_removed() -> anyhow::Result<()> {
     let directory = tempdir()?;
     let file = path!(&directory) / "config.json";
     file.write(b"old").await?;
@@ -112,7 +109,7 @@ async fn write_atomic_with_prepare_panic_surfaces_as_io_error_and_temporary_file
 }
 
 #[tokio::test]
-async fn if_exists_methods_return_none_or_false_for_missing_path() -> Result<()> {
+async fn if_exists_methods_return_none_or_false_for_missing_path() -> anyhow::Result<()> {
     let directory = tempdir()?;
     let missing = path!(&directory) / "missing";
 
@@ -125,7 +122,7 @@ async fn if_exists_methods_return_none_or_false_for_missing_path() -> Result<()>
 }
 
 #[tokio::test]
-async fn if_exists_methods_return_values_for_existing_path() -> Result<()> {
+async fn if_exists_methods_return_values_for_existing_path() -> anyhow::Result<()> {
     let directory = tempdir()?;
     let file = path!(&directory) / "file.txt";
     file.write(b"content").await?;
@@ -146,7 +143,7 @@ async fn if_exists_methods_return_values_for_existing_path() -> Result<()> {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn symlink_metadata_if_exists_returns_some_for_dangling_symlink() -> Result<()> {
+async fn symlink_metadata_if_exists_returns_some_for_dangling_symlink() -> anyhow::Result<()> {
     let directory = tempdir()?;
     let link = path!(&directory) / "link";
     link.symlink_to(path!(&directory) / "missing").await?;
@@ -165,7 +162,7 @@ async fn symlink_metadata_if_exists_returns_some_for_dangling_symlink() -> Resul
 
 #[cfg(unix)]
 #[tokio::test]
-async fn if_exists_methods_propagate_errors_other_than_not_found() -> Result<()> {
+async fn if_exists_methods_propagate_errors_other_than_not_found() -> anyhow::Result<()> {
     let directory = tempdir()?;
     let blocker = path!(&directory) / "blocker";
     blocker.write(b"file").await?;
@@ -188,7 +185,7 @@ async fn if_exists_methods_propagate_errors_other_than_not_found() -> Result<()>
 }
 
 #[tokio::test]
-async fn json_round_trips_unsized_values() -> Result<()> {
+async fn json_round_trips_unsized_values() -> anyhow::Result<()> {
     let directory = tempdir()?;
     let file = path!(&directory) / "data.json";
     let values = vec![1, 2, 3];
@@ -200,7 +197,7 @@ async fn json_round_trips_unsized_values() -> Result<()> {
 }
 
 #[tokio::test]
-async fn read_json_missing_file_returns_wrapped_io_error() -> Result<()> {
+async fn read_json_missing_file_returns_wrapped_io_error() -> anyhow::Result<()> {
     let directory = tempdir()?;
     let missing = path!(&directory) / "missing.json";
 
@@ -212,7 +209,7 @@ async fn read_json_missing_file_returns_wrapped_io_error() -> Result<()> {
 }
 
 #[tokio::test]
-async fn write_json_pretty_missing_parent_returns_wrapped_io_error() -> Result<()> {
+async fn write_json_pretty_missing_parent_returns_wrapped_io_error() -> anyhow::Result<()> {
     let directory = tempdir()?;
     let file = path!(&directory) / "missing" / "data.json";
 
@@ -224,7 +221,7 @@ async fn write_json_pretty_missing_parent_returns_wrapped_io_error() -> Result<(
 }
 
 #[tokio::test]
-async fn create_parent_dir_all_creates_missing_ancestors() -> Result<()> {
+async fn create_parent_dir_all_creates_missing_ancestors() -> anyhow::Result<()> {
     let directory = tempdir()?;
     let file = path!(&directory) / "nested" / "parent" / "file.txt";
 
@@ -237,13 +234,13 @@ async fn create_parent_dir_all_creates_missing_ancestors() -> Result<()> {
 }
 
 #[tokio::test]
-async fn create_parent_dir_all_without_parent_is_noop() -> Result<()> {
+async fn create_parent_dir_all_without_parent_is_noop() -> anyhow::Result<()> {
     path!("").create_parent_dir_all().await?;
     Ok(())
 }
 
 #[tokio::test]
-async fn link_methods_use_the_receiver_as_the_new_link() -> Result<()> {
+async fn link_methods_use_the_receiver_as_the_new_link() -> anyhow::Result<()> {
     let directory = tempdir()?;
     let target = path!(&directory) / "target";
     let hard = path!(&directory) / "hard";
@@ -265,7 +262,7 @@ async fn link_methods_use_the_receiver_as_the_new_link() -> Result<()> {
 }
 
 #[test]
-fn dropping_an_in_flight_atomic_write_still_publishes_it() -> Result<()> {
+fn dropping_an_in_flight_atomic_write_still_publishes_it() -> anyhow::Result<()> {
     use std::{
         future::Future,
         task::{
@@ -309,7 +306,7 @@ fn dropping_an_in_flight_atomic_write_still_publishes_it() -> Result<()> {
 }
 
 #[tokio::test]
-async fn read_dir_if_exists_returns_none_for_missing_directory() -> Result<()> {
+async fn read_dir_if_exists_returns_none_for_missing_directory() -> anyhow::Result<()> {
     let directory = tempdir()?;
     (path!(&directory) / "a.txt").write(b"").await?;
 
@@ -329,7 +326,7 @@ async fn read_dir_if_exists_returns_none_for_missing_directory() -> Result<()> {
 }
 
 #[tokio::test]
-async fn write_json_pretty_atomic_round_trips() -> Result<()> {
+async fn write_json_pretty_atomic_round_trips() -> anyhow::Result<()> {
     let directory = tempdir()?;
     let path = path!(&directory) / "config.json";
 

@@ -18,14 +18,11 @@ use serde::{
     Serialize,
     de::DeserializeOwned,
 };
-use tokio::{
-    fs::{
-        self,
-        DirEntry,
-        File,
-        OpenOptions,
-    },
-    task::spawn_blocking,
+use tokio::fs::{
+    self,
+    DirEntry,
+    File,
+    OpenOptions,
 };
 
 use crate::{
@@ -186,7 +183,7 @@ impl AsyncFsOps for Path {
     #[cfg(unix)]
     async fn chown(&self, uid: Option<u32>, gid: Option<u32>) -> io::Result<()> {
         let path = self.clone();
-        spawn_blocking(move || path.chown_sync(uid, gid)).await?
+        tokio::task::spawn_blocking(move || path.chown_sync(uid, gid)).await?
     }
 
     async fn copy_file(&self, dest: impl AsRef<StdPath> + Send) -> io::Result<u64> {
@@ -210,7 +207,7 @@ impl AsyncFsOps for Path {
 
     async fn empty_dir(&self) -> io::Result<()> {
         let path = self.clone();
-        spawn_blocking(move || path.empty_dir_sync()).await?
+        tokio::task::spawn_blocking(move || path.empty_dir_sync()).await?
     }
 
     async fn try_exists(&self) -> io::Result<bool> {
@@ -280,7 +277,7 @@ impl AsyncFsOps for Path {
     async fn persist_to(&self, dest: impl AsRef<StdPath> + Send) -> io::Result<Path> {
         let source = self.clone();
         let dest = Self::new(dest);
-        spawn_blocking(move || {
+        tokio::task::spawn_blocking(move || {
             atomic_write::persist(&source, &dest)?;
             Ok(dest)
         })
@@ -389,7 +386,7 @@ impl AsyncFsOps for Path {
 
     async fn touch(&self) -> io::Result<()> {
         let path = self.clone();
-        spawn_blocking(move || path.touch_sync()).await?
+        tokio::task::spawn_blocking(move || path.touch_sync()).await?
     }
 
     async fn write_atomic(&self, contents: impl AsRef<[u8]> + Send) -> io::Result<()> {
@@ -459,7 +456,7 @@ async fn write_atomic_owned(
     prepare: impl FnOnce(&Path) -> io::Result<()> + Send + 'static,
 ) -> io::Result<()> {
     let path = path.clone();
-    spawn_blocking(move || path.write_atomic_with_sync(contents, prepare)).await?
+    tokio::task::spawn_blocking(move || path.write_atomic_with_sync(contents, prepare)).await?
 }
 
 #[derive(Debug)]
