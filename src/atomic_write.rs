@@ -78,10 +78,7 @@ pub(crate) fn publish_noclobber(file: File, guard: TempGuard, dest: &StdPath) ->
     publish(file, guard, dest, |temp, dest| {
         // A hard link fails with `AlreadyExists` instead of replacing.
         fs::hard_link(temp, dest)?;
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "The destination is already published, so a leftover temporary name is not an error."
-        )]
+        // The destination is already published, so a leftover temporary name is not an error.
         let _ = fs::remove_file(temp);
         Ok(())
     })
@@ -136,10 +133,6 @@ pub(crate) struct TempGuard {
 impl Drop for TempGuard {
     fn drop(&mut self) {
         if self.armed {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "`Drop` cannot report errors; cleanup is best-effort."
-            )]
             let _ = fs::remove_file(&self.path);
         }
     }

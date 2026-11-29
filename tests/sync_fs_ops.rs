@@ -228,10 +228,6 @@ fn touch_sync_preserves_concurrently_written_content() -> anyhow::Result<()> {
             barrier.wait();
             let write_result = fs::write(&file, b"preserved content");
             for handle in handles {
-                #[expect(
-                    clippy::map_err_ignore,
-                    reason = "The panic hook has already reported the panic payload."
-                )]
                 handle.join().map_err(|_| anyhow!("touch worker panicked"))??;
             }
 
