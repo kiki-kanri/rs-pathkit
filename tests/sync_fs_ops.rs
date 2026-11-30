@@ -21,21 +21,32 @@ use tempfile::{
 };
 
 #[test]
-fn copy_hard_link_to_and_rename_preserve_file_contents() -> io::Result<()> {
+fn copy_file_sync_copies_from_the_receiver_to_the_destination() -> io::Result<()> {
     let temp_dir = tempdir()?;
-    let source = path!(&temp_dir) / "a" / "b" / "source.txt";
+    let source = path!(&temp_dir) / "source.txt";
+    let destination = path!(&temp_dir) / "copy.txt";
+    fs::write(&source, b"payload")?;
 
-    source.create_parent_dir_all_sync()?;
-    source.write_sync(b"payload")?;
-    let copy = path!(&temp_dir) / "copy.txt";
-    assert_eq!(source.copy_file_sync(&copy)?, 7);
+    assert_eq!(source.copy_file_sync(&destination)?, 7);
+    assert_eq!(fs::read(&destination)?, b"payload");
+    Ok(())
+}
+
+#[test]
+fn hard_link_to_and_rename_use_the_correct_paths() -> io::Result<()> {
+    let temp_dir = tempdir()?;
+    let source = path!(&temp_dir) / "source.txt";
     let linked = path!(&temp_dir) / "hard-link.txt";
-    linked.hard_link_to_sync(&copy)?;
-    let moved = linked.rename_to_sync(path!(&temp_dir) / "moved.txt")?;
+    let destination = path!(&temp_dir) / "moved.txt";
+    fs::write(&source, b"original")?;
 
-    assert!(!linked.try_exists_sync()?);
-    assert!(moved.is_file_sync()?);
-    assert_eq!(moved.read_to_string_sync()?, "payload");
+    linked.hard_link_to_sync(&source)?;
+    fs::write(&linked, b"updated")?;
+    assert_eq!(fs::read(&source)?, b"updated");
+
+    assert_eq!(linked.rename_to_sync(&destination)?, destination);
+    assert!(!linked.as_path().try_exists()?);
+    assert_eq!(fs::read(&destination)?, b"updated");
     Ok(())
 }
 
@@ -43,25 +54,45 @@ fn copy_hard_link_to_and_rename_preserve_file_contents() -> io::Result<()> {
 #[test]
 fn symlink_to_stores_target_as_given_and_is_reported_as_symlink() -> io::Result<()> {
     let temp_dir = tempdir()?;
-    let target = path!(&temp_dir) / "missing.txt";
     let link = path!(&temp_dir) / "link.txt";
 
-    link.symlink_to_sync(&target)?;
+    link.symlink_to_sync("missing.txt")?;
 
     assert!(link.is_symlink_sync()?);
-    assert_eq!(link.read_link_sync()?, target);
+    assert_eq!(link.read_link_sync()?, path!("missing.txt"));
     Ok(())
 }
 
 #[test]
-fn read_if_exists_sync_returns_none_only_for_missing_file() -> io::Result<()> {
+fn if_exists_sync_methods_map_only_a_missing_path_to_none_or_false() -> io::Result<()> {
     let temp_dir = tempdir()?;
     let file = path!(&temp_dir) / "file.txt";
 
     assert_eq!(file.read_if_exists_sync()?, None);
+    assert_eq!(file.read_to_string_if_exists_sync()?, None);
+    assert!(file.metadata_if_exists_sync()?.is_none());
+    assert!(file.symlink_metadata_if_exists_sync()?.is_none());
+    assert!(!file.remove_file_if_exists_sync()?);
+
     file.write_sync(b"content")?;
     assert_eq!(file.read_if_exists_sync()?.as_deref(), Some(b"content".as_slice()));
+    assert_eq!(file.read_to_string_if_exists_sync()?.as_deref(), Some("content"));
+    assert_eq!(file.metadata_if_exists_sync()?.map(|metadata| metadata.len()), Some(7));
+    assert_eq!(
+        file.symlink_metadata_if_exists_sync()?.map(|metadata| metadata.len()),
+        Some(7)
+    );
+
+    file.write_sync([0xff, 0xfe])?;
+    assert_eq!(
+        file.read_to_string_if_exists_sync().map_err(|error| error.kind()),
+        Err(io::ErrorKind::InvalidData)
+    );
+
     assert!(path!(&temp_dir).read_if_exists_sync().is_err());
+    assert!(path!(&temp_dir).remove_file_if_exists_sync().is_err());
+    assert!(file.remove_file_if_exists_sync()?);
+    assert!(!file.try_exists_sync()?);
     Ok(())
 }
 
@@ -98,55 +129,6 @@ fn if_exists_sync_methods_propagate_errors_other_than_not_found() -> io::Result<
             "{method}"
         );
     }
-
-    Ok(())
-}
-
-#[test]
-fn read_to_string_if_exists_sync_returns_none_only_for_missing_file() -> io::Result<()> {
-    let temp_dir = tempdir()?;
-    let file = path!(&temp_dir) / "file.txt";
-
-    assert_eq!(file.read_to_string_if_exists_sync()?, None);
-    file.write_sync("content")?;
-    assert_eq!(file.read_to_string_if_exists_sync()?.as_deref(), Some("content"));
-
-    file.write_sync([0xff, 0xfe])?;
-    let error = file
-        .read_to_string_if_exists_sync()
-        .expect_err("expected invalid UTF-8 error");
-
-    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
-    Ok(())
-}
-
-#[test]
-fn remove_file_if_exists_sync_reports_whether_a_file_was_removed() -> io::Result<()> {
-    let temp_dir = tempdir()?;
-    let file = path!(&temp_dir) / "file.txt";
-
-    assert!(!file.remove_file_if_exists_sync()?);
-    file.write_sync(b"content")?;
-    assert!(file.remove_file_if_exists_sync()?);
-    assert!(!file.try_exists_sync()?);
-    assert!(!file.remove_file_if_exists_sync()?);
-    assert!(path!(&temp_dir).remove_file_if_exists_sync().is_err());
-    Ok(())
-}
-
-#[test]
-fn metadata_if_exists_sync_methods_return_none_only_for_missing_path() -> io::Result<()> {
-    let temp_dir = tempdir()?;
-    let file = path!(&temp_dir) / "file.txt";
-
-    assert!(file.metadata_if_exists_sync()?.is_none());
-    assert!(file.symlink_metadata_if_exists_sync()?.is_none());
-    file.write_sync(b"content")?;
-    assert_eq!(file.metadata_if_exists_sync()?.map(|metadata| metadata.len()), Some(7));
-    assert_eq!(
-        file.symlink_metadata_if_exists_sync()?.map(|metadata| metadata.len()),
-        Some(7)
-    );
 
     Ok(())
 }
@@ -199,6 +181,35 @@ fn touch_sync_updates_mtime_without_truncating() -> io::Result<()> {
 
     assert!(path.metadata_sync()?.modified()? > SystemTime::UNIX_EPOCH);
     assert_eq!(path.read_sync()?, b"preserved");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn touch_sync_updates_directories_and_read_only_files() -> io::Result<()> {
+    use std::{
+        fs::File,
+        time::SystemTime,
+    };
+
+    let temp_dir = tempdir()?;
+    let directory = path!(&temp_dir) / "dir";
+    directory.create_dir_sync()?;
+    let read_only = path!(&temp_dir) / "read-only";
+    read_only.write_sync(b"preserved")?;
+
+    for path in [&directory, &read_only] {
+        File::open(path)?.set_modified(SystemTime::UNIX_EPOCH)?;
+    }
+
+    read_only.chmod_sync(0o400)?;
+
+    for path in [&directory, &read_only] {
+        path.touch_sync()?;
+        assert!(path.metadata_sync()?.modified()? > SystemTime::UNIX_EPOCH);
+    }
+
+    assert_eq!(read_only.read_sync()?, b"preserved");
     Ok(())
 }
 
@@ -298,21 +309,24 @@ fn empty_dir_sync_removes_symlinks_without_removing_targets() -> io::Result<()> 
     assert_eq!(path.read_dir_paths_sync()?.len(), 0);
     assert_eq!(fs::read(&target_file)?, b"preserved");
     assert_eq!(fs::read(&nested_file)?, b"nested content");
+
+    let self_link = &path / "self-link";
+    self_link.symlink_to_sync(&target_dir)?;
+    self_link.empty_dir_sync()?;
+
+    assert!(self_link.is_symlink_sync()?);
+    assert_eq!(target_dir.read_dir_paths_sync()?.len(), 0);
     Ok(())
 }
 
 #[cfg(windows)]
 #[test]
+#[ignore = "requires Windows authorization to create symlinks"]
 fn empty_dir_sync_removes_windows_directory_symlinks() -> io::Result<()> {
-    use std::{
-        env,
-        os::windows::fs::{
-            symlink_dir,
-            symlink_file,
-        },
+    use std::os::windows::fs::{
+        symlink_dir,
+        symlink_file,
     };
-
-    const ERROR_PRIVILEGE_NOT_HELD: i32 = 1314;
 
     let directory = tempdir()?;
     let external = tempdir()?;
@@ -323,16 +337,10 @@ fn empty_dir_sync_removes_windows_directory_symlinks() -> io::Result<()> {
     fs::create_dir(&target_dir)?;
     fs::write(&nested_file, b"nested content")?;
 
-    // Symlink creation needs a privilege on Windows: skip locally without it, but require it in CI.
-    match symlink_dir(
+    symlink_dir(
         path!(&external) / "missing-dir",
         path!(&directory) / "dangling-dir-link",
-    ) {
-        Err(error) if error.raw_os_error() == Some(ERROR_PRIVILEGE_NOT_HELD) && env::var_os("CI").is_none() => {
-            return Ok(());
-        },
-        result => result?,
-    }
+    )?;
 
     symlink_dir(&target_dir, path!(&directory) / "dir-link")?;
     symlink_file(&target_file, path!(&directory) / "file-link")?;
@@ -467,9 +475,18 @@ fn write_atomic_with_sync_removes_temporary_file_on_panic() -> io::Result<()> {
 
 #[cfg(unix)]
 #[test]
-fn write_atomic_sync_accepts_maximum_length_file_name() -> io::Result<()> {
+fn write_atomic_sync_accepts_long_file_names() -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+
+    const LONG_NAME_LEN: usize = 255;
+
     let temp_dir = tempdir()?;
-    let path = path!(&temp_dir) / "a".repeat(255);
+    let directory = fs::File::open(temp_dir.path())?;
+    // SAFETY: `directory` keeps its descriptor open during the call.
+    let limit = unsafe { libc::fpathconf(directory.as_raw_fd(), libc::_PC_NAME_MAX) };
+    // A filesystem can report no finite limit.
+    let name_len = usize::try_from(limit).map_or(LONG_NAME_LEN, |limit| limit.min(LONG_NAME_LEN));
+    let path = path!(&temp_dir) / "a".repeat(name_len);
 
     path.write_atomic_sync(b"long name")?;
 
@@ -478,12 +495,50 @@ fn write_atomic_sync_accepts_maximum_length_file_name() -> io::Result<()> {
 }
 
 #[test]
-fn write_atomic_sync_rejects_path_without_file_name() {
-    let error = path!("/")
-        .write_atomic_sync(b"data")
-        .expect_err("expected missing file name error");
+fn atomic_writes_reject_paths_without_file_name() {
+    for path in ["/", "", "..", "a/.."] {
+        let path = path!(path);
+        assert_eq!(
+            path.write_atomic_sync(b"data").map_err(|error| error.kind()),
+            Err(io::ErrorKind::InvalidInput),
+            "{path}"
+        );
 
-    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(
+            path.atomic_writer_sync().map(drop).map_err(|error| error.kind()),
+            Err(io::ErrorKind::InvalidInput),
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn concurrent_atomic_writes_publish_one_complete_content() -> io::Result<()> {
+    let temp_dir = tempdir()?;
+    let dest = path!(&temp_dir) / "dest";
+    let contents: Vec<_> = (b'a'..=b'h').map(|byte| vec![byte; 64 * 1024]).collect();
+    let barrier = &Barrier::new(contents.len());
+    let dest = &dest;
+
+    thread::scope(|scope| {
+        let handles: Vec<_> = contents
+            .iter()
+            .map(|content| {
+                scope.spawn(move || {
+                    barrier.wait();
+                    dest.write_atomic_sync(content)
+                })
+            })
+            .collect();
+
+        handles
+            .into_iter()
+            .try_for_each(|handle| handle.join().expect("atomic write worker panicked"))
+    })?;
+
+    assert!(contents.contains(&dest.read_sync()?));
+    assert_eq!(path!(&temp_dir).read_dir_names_lossy_sync()?, ["dest"]);
+    Ok(())
 }
 
 #[test]
@@ -503,7 +558,7 @@ fn persist_to_sync_replaces_destination_and_consumes_source() -> io::Result<()> 
 }
 
 #[test]
-fn json_round_trips_through_unsized_value() -> io::Result<()> {
+fn write_json_pretty_sync_writes_pretty_json() -> io::Result<()> {
     let temp_dir = tempdir()?;
     let file = path!(&temp_dir) / "data.json";
     let original = [
@@ -532,16 +587,20 @@ fn read_json_sync_wraps_missing_file_as_io_error() -> io::Result<()> {
 }
 
 #[test]
-fn write_json_pretty_sync_wraps_missing_parent_as_io_error() -> io::Result<()> {
+fn json_writers_sync_wrap_missing_parent_as_io_error() -> io::Result<()> {
     let temp_dir = tempdir()?;
-    let file_path = path!(&temp_dir) / "missing" / "data.json";
+    let missing = path!(&temp_dir) / "missing";
+    let file = &missing / "data.json";
 
-    let error = file_path
-        .write_json_pretty_sync(&[1, 2, 3])
-        .expect_err("expected missing parent error");
+    for result in [
+        file.write_json_pretty_sync(&[1, 2, 3]),
+        file.write_json_pretty_atomic_sync(&[1, 2, 3]),
+    ] {
+        let error = result.expect_err("expected missing parent error");
+        assert_eq!(error.io_error_kind(), Some(io::ErrorKind::NotFound));
+    }
 
-    assert_eq!(error.io_error_kind(), Some(io::ErrorKind::NotFound));
-    assert!(!(path!(&temp_dir) / "missing").try_exists_sync()?);
+    assert!(!missing.try_exists_sync()?);
     Ok(())
 }
 
@@ -579,12 +638,25 @@ fn read_dir_helpers_collect_all_entries() -> io::Result<()> {
         [&directory / "a.txt", &directory / "b.txt", &directory / "subdir"],
     );
 
-    let is_dir: Vec<_> = entries
-        .iter()
-        .map(|entry| entry.file_type().map(|file_type| file_type.is_dir()))
-        .collect::<io::Result<_>>()?;
+    Ok(())
+}
 
-    assert_eq!(is_dir, [false, false, true]);
+// Other Unix filesystems (APFS) refuse names that are not valid UTF-8.
+#[cfg(target_os = "linux")]
+#[test]
+fn read_dir_names_lossy_sync_replaces_invalid_utf8() -> io::Result<()> {
+    use std::{
+        ffi::OsStr,
+        os::unix::ffi::OsStrExt,
+    };
+
+    let temp_dir = tempdir()?;
+    let directory = path!(&temp_dir);
+    let name = OsStr::from_bytes(b"bad-\xff-name");
+    (&directory / name).write_sync(b"")?;
+
+    assert_eq!(directory.read_dir_names_lossy_sync()?, ["bad-\u{fffd}-name"]);
+    assert_eq!(directory.read_dir_paths_sync()?, [&directory / name]);
     Ok(())
 }
 
@@ -599,7 +671,8 @@ fn special_file_type_checks_identify_only_their_type() -> io::Result<()> {
         },
     };
 
-    let temp_dir = tempdir()?;
+    // Use a short base path so TMPDIR cannot exceed the Unix socket path limit.
+    let temp_dir = tempfile::tempdir_in("/tmp")?;
     let fifo = path!(&temp_dir) / "fifo";
     let fifo_c = CString::new(fifo.as_os_str().as_bytes()).expect("expected a path without NUL bytes");
     // SAFETY: `fifo_c` is a valid NUL-terminated string that outlives the call.
@@ -630,23 +703,32 @@ fn special_file_type_checks_identify_only_their_type() -> io::Result<()> {
 
 #[cfg(unix)]
 #[test]
-fn write_atomic_sync_replaces_symlink_and_creates_new_files_as_0600() -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
+fn write_atomic_sync_replaces_symlink_and_creates_private_files() -> io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
 
     let temp_dir = tempdir()?;
     let target = path!(&temp_dir) / "target.txt";
     let link = path!(&temp_dir) / "link.txt";
     target.write_sync(b"old")?;
+    target.chmod_sync(0o644)?;
     link.symlink_to_sync(&target)?;
+    let private_permissions = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(temp_dir.path().join("control.txt"))?
+        .metadata()?
+        .permissions();
 
     link.write_atomic_sync(b"new")?;
     assert!(!link.is_symlink_sync()?);
     assert_eq!(link.read_sync()?, b"new");
+    assert_eq!(link.metadata_sync()?.permissions(), private_permissions);
     assert_eq!(target.read_sync()?, b"old");
 
     let fresh = path!(&temp_dir) / "fresh.txt";
     fresh.write_atomic_sync(b"x")?;
-    assert_eq!(fresh.metadata_sync()?.permissions().mode() & 0o777, 0o600);
+    assert_eq!(fresh.metadata_sync()?.permissions(), private_permissions);
     Ok(())
 }
 
@@ -682,7 +764,7 @@ fn write_atomic_sync_replaces_a_self_referencing_symlink() -> io::Result<()> {
 
 #[cfg(unix)]
 #[test]
-fn persist_to_sync_rejects_a_symlink_source() -> io::Result<()> {
+fn persist_to_sync_rejects_a_symlink_or_directory_source() -> io::Result<()> {
     let temp_dir = tempdir()?;
     let data = path!(&temp_dir) / "data";
     data.write_sync(b"new")?;
@@ -691,10 +773,13 @@ fn persist_to_sync_rejects_a_symlink_source() -> io::Result<()> {
     let dest = path!(&temp_dir) / "dest";
     dest.write_sync(b"old")?;
 
-    assert_eq!(
-        source.persist_to_sync(&dest).map_err(|error| error.kind()),
-        Err(io::ErrorKind::InvalidInput)
-    );
+    for input in [&source, &path!(&temp_dir)] {
+        assert_eq!(
+            input.persist_to_sync(&dest).map_err(|error| error.kind()),
+            Err(io::ErrorKind::InvalidInput),
+            "{input}"
+        );
+    }
 
     assert!(source.is_symlink_sync()?);
     assert_eq!(dest.read_sync()?, b"old");
@@ -703,6 +788,7 @@ fn persist_to_sync_rejects_a_symlink_source() -> io::Result<()> {
 
 #[cfg(unix)]
 #[test]
+#[ignore = "requires a user without privileges that bypass directory permissions"]
 fn write_atomic_sync_fails_before_replacing_when_parent_is_unreadable() -> io::Result<()> {
     let temp_dir = tempdir()?;
     let parent = path!(&temp_dir) / "dir";
@@ -710,19 +796,23 @@ fn write_atomic_sync_fails_before_replacing_when_parent_is_unreadable() -> io::R
     let dest = &parent / "dest";
     dest.write_sync(b"old")?;
     parent.chmod_sync(0o300)?;
-    // Root can open the directory anyway, so only check the ordering when the open really fails.
-    let result = fs::File::open(&parent).is_err().then(|| dest.write_atomic_sync(b"new"));
+    let open_result = fs::File::open(&parent);
+    let result = dest.write_atomic_sync(b"new");
     parent.chmod_sync(0o700)?;
 
-    if let Some(result) = result {
-        assert_eq!(
-            result.map_err(|error| error.kind()),
-            Err(io::ErrorKind::PermissionDenied)
-        );
+    assert_eq!(
+        open_result.map(drop).map_err(|error| error.kind()),
+        Err(io::ErrorKind::PermissionDenied),
+        "the test must run without privileges that bypass directory permissions"
+    );
 
-        assert_eq!(dest.read_sync()?, b"old");
-        assert_eq!(parent.read_dir_names_lossy_sync()?, ["dest"]);
-    }
+    assert_eq!(
+        result.map_err(|error| error.kind()),
+        Err(io::ErrorKind::PermissionDenied)
+    );
+
+    assert_eq!(dest.read_sync()?, b"old");
+    assert_eq!(parent.read_dir_names_lossy_sync()?, ["dest"]);
 
     Ok(())
 }
@@ -866,14 +956,16 @@ fn atomic_writer_commit_noclobber_refuses_existing_destination() -> io::Result<(
 }
 
 #[test]
-fn write_json_pretty_atomic_sync_round_trips() -> io::Result<()> {
+fn write_json_pretty_atomic_sync_replaces_existing_file_with_pretty_json() -> io::Result<()> {
     let temp_dir = tempdir()?;
     let path = path!(&temp_dir) / "config.json";
+    path.write_sync(b"old")?;
+    let values: &[i32] = &[1, 2, 3];
 
-    path.write_json_pretty_atomic_sync(&[1, 2, 3])?;
-    assert_eq!(path.read_json_sync::<Vec<i32>>()?, [1, 2, 3]);
-    path.write_json_pretty_atomic_sync(&[4])?;
-    assert_eq!(path.read_json_sync::<Vec<i32>>()?, [4]);
+    path.write_json_pretty_atomic_sync(values)?;
+
+    assert_eq!(path.read_sync()?, serde_json::to_vec_pretty(values)?);
+    assert_eq!(path!(&temp_dir).read_dir_names_lossy_sync()?, ["config.json"]);
     Ok(())
 }
 

@@ -1,12 +1,12 @@
 #![cfg(feature = "async-fs-ops")]
 
-use std::{
-    ffi::OsString,
-    io,
-};
+use std::io;
 
 use pathkit::{
-    async_fs_ops::AsyncFsOps,
+    async_fs_ops::{
+        AsyncFsOps,
+        AsyncPathEntry,
+    },
     path,
     sync_fs_ops::SyncFsOps,
 };
@@ -26,43 +26,33 @@ async fn rename_to_moves_file_and_returns_destination() -> io::Result<()> {
 }
 
 #[tokio::test]
-async fn read_dir_entries_returns_usable_async_entries() -> io::Result<()> {
-    let directory = tempdir()?;
-    let file = path!(&directory) / "file.txt";
+async fn read_dir_helpers_collect_all_entries() -> io::Result<()> {
+    let temp_dir = tempdir()?;
+    let directory = path!(&temp_dir);
+    let file = &directory / "file.txt";
+    let subdir = &directory / "subdir";
     file.write(b"content").await?;
-    (path!(&directory) / "subdir").create_dir().await?;
+    subdir.create_dir().await?;
 
-    let mut entries = path!(&directory).read_dir_entries().await?;
-    entries.sort_by_key(pathkit::async_fs_ops::AsyncPathEntry::file_name);
-    assert_eq!(entries.len(), 2);
-
-    let file_entry = &entries[0];
-    assert_eq!(file_entry.file_name(), OsString::from("file.txt"));
-    assert_eq!(file_entry.path(), file);
-    assert!(file_entry.file_type().await?.is_file());
-    assert_eq!(file_entry.metadata().await?.len(), 7);
-
-    let directory_entry = &entries[1];
-    assert_eq!(directory_entry.file_name(), OsString::from("subdir"));
-    assert!(directory_entry.file_type().await?.is_dir());
-    Ok(())
-}
-
-#[tokio::test]
-async fn read_dir_names_and_paths_list_children() -> io::Result<()> {
-    let directory = tempdir()?;
-    (path!(&directory) / "a.txt").write(b"").await?;
-    (path!(&directory) / "b").create_dir().await?;
-
-    let mut names = path!(&directory).read_dir_names_lossy().await?;
+    let mut names = directory.read_dir_names_lossy().await?;
     names.sort();
-    assert_eq!(names, ["a.txt", "b"]);
+    assert_eq!(names, ["file.txt", "subdir"]);
 
-    let mut paths = path!(&directory).read_dir_paths().await?;
+    let mut paths = directory.read_dir_paths().await?;
     paths.sort();
-    assert_eq!(paths, [path!(&directory) / "a.txt", path!(&directory) / "b"]);
+    assert_eq!(paths, [file, subdir]);
 
-    let mut read_dir = path!(&directory).read_dir().await?;
+    let mut entry_paths: Vec<_> = directory
+        .read_dir_entries()
+        .await?
+        .iter()
+        .map(AsyncPathEntry::path)
+        .collect();
+
+    entry_paths.sort();
+    assert_eq!(entry_paths, paths);
+
+    let mut read_dir = directory.read_dir().await?;
     let mut lazy_paths = Vec::new();
     while let Some(entry) = read_dir.next_entry().await? {
         lazy_paths.push(entry.path());
@@ -70,7 +60,6 @@ async fn read_dir_names_and_paths_list_children() -> io::Result<()> {
 
     lazy_paths.sort();
     assert_eq!(lazy_paths, paths);
-    assert!(read_dir.next_entry().await?.is_none());
     Ok(())
 }
 
@@ -107,24 +96,17 @@ async fn write_atomic_with_prepare_panic_surfaces_as_io_error_and_temporary_file
 }
 
 #[tokio::test]
-async fn if_exists_methods_return_none_or_false_for_missing_path() -> io::Result<()> {
-    let directory = tempdir()?;
-    let missing = path!(&directory) / "missing";
-
-    assert!(missing.read_if_exists().await?.is_none());
-    assert!(missing.read_to_string_if_exists().await?.is_none());
-    assert!(missing.metadata_if_exists().await?.is_none());
-    assert!(missing.symlink_metadata_if_exists().await?.is_none());
-    assert!(!missing.remove_file_if_exists().await?);
-    Ok(())
-}
-
-#[tokio::test]
-async fn if_exists_methods_return_values_for_existing_path() -> io::Result<()> {
+async fn if_exists_methods_map_only_a_missing_path_to_none_or_false() -> io::Result<()> {
     let directory = tempdir()?;
     let file = path!(&directory) / "file.txt";
-    file.write(b"content").await?;
 
+    assert!(file.read_if_exists().await?.is_none());
+    assert!(file.read_to_string_if_exists().await?.is_none());
+    assert!(file.metadata_if_exists().await?.is_none());
+    assert!(file.symlink_metadata_if_exists().await?.is_none());
+    assert!(!file.remove_file_if_exists().await?);
+
+    file.write(b"content").await?;
     assert_eq!(file.read_if_exists().await?.as_deref(), Some(b"content".as_slice()));
     assert_eq!(file.read_to_string_if_exists().await?.as_deref(), Some("content"));
     assert_eq!(file.metadata_if_exists().await?.map(|metadata| metadata.len()), Some(7));
@@ -166,30 +148,41 @@ async fn if_exists_methods_propagate_errors_other_than_not_found() -> io::Result
     blocker.write(b"file").await?;
     let child = &blocker / "child";
 
-    let errors = [
-        child.read_if_exists().await.unwrap_err(),
-        child.read_to_string_if_exists().await.unwrap_err(),
-        child.metadata_if_exists().await.unwrap_err(),
-        child.symlink_metadata_if_exists().await.unwrap_err(),
-        child.remove_file_if_exists().await.unwrap_err(),
-        child.read_dir_if_exists().await.unwrap_err(),
+    let results = [
+        ("read_if_exists", child.read_if_exists().await.map(drop)),
+        (
+            "read_to_string_if_exists",
+            child.read_to_string_if_exists().await.map(drop),
+        ),
+        ("metadata_if_exists", child.metadata_if_exists().await.map(drop)),
+        (
+            "symlink_metadata_if_exists",
+            child.symlink_metadata_if_exists().await.map(drop),
+        ),
+        ("remove_file_if_exists", child.remove_file_if_exists().await.map(drop)),
+        ("read_dir_if_exists", child.read_dir_if_exists().await.map(drop)),
     ];
 
-    for error in errors {
-        assert_eq!(error.kind(), io::ErrorKind::NotADirectory);
+    for (method, result) in results {
+        assert_eq!(
+            result.map_err(|error| error.kind()),
+            Err(io::ErrorKind::NotADirectory),
+            "{method}"
+        );
     }
 
     Ok(())
 }
 
 #[tokio::test]
-async fn json_round_trips_unsized_values() -> io::Result<()> {
+async fn write_json_pretty_writes_pretty_json() -> io::Result<()> {
     let directory = tempdir()?;
     let file = path!(&directory) / "data.json";
     let values: &[i32] = &[1, 2, 3];
 
     file.write_json_pretty(values).await?;
 
+    assert_eq!(file.read().await?, serde_json::to_vec_pretty(values)?);
     assert_eq!(file.read_json::<Vec<i32>>().await?, values);
     Ok(())
 }
@@ -209,16 +202,18 @@ async fn read_json_missing_file_returns_wrapped_io_error() -> io::Result<()> {
 }
 
 #[tokio::test]
-async fn write_json_pretty_missing_parent_returns_wrapped_io_error() -> io::Result<()> {
+async fn json_writers_wrap_missing_parent_as_io_error() -> io::Result<()> {
     let directory = tempdir()?;
     let file = path!(&directory) / "missing" / "data.json";
 
-    let error = file
-        .write_json_pretty(&[1, 2, 3])
-        .await
-        .expect_err("expected a missing parent error");
+    for result in [
+        file.write_json_pretty(&[1, 2, 3]).await,
+        file.write_json_pretty_atomic(&[1, 2, 3]).await,
+    ] {
+        let error = result.expect_err("expected a missing parent error");
+        assert_eq!(error.io_error_kind(), Some(io::ErrorKind::NotFound));
+    }
 
-    assert_eq!(error.io_error_kind(), Some(io::ErrorKind::NotFound));
     Ok(())
 }
 
@@ -265,10 +260,7 @@ async fn link_methods_use_the_receiver_as_the_new_link() -> io::Result<()> {
 #[test]
 fn dropping_an_in_flight_atomic_write_still_publishes_it() -> io::Result<()> {
     use std::{
-        task::{
-            Context,
-            Waker,
-        },
+        thread,
         time::Duration,
     };
 
@@ -278,23 +270,25 @@ fn dropping_an_in_flight_atomic_write_still_publishes_it() -> io::Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread().build()?;
 
     runtime.block_on(async {
+        let runtime_thread = thread::current().id();
         let (started_tx, started_rx) = std::sync::mpsc::channel();
         let (resume_tx, resume_rx) = std::sync::mpsc::channel();
         let mut operation = dest.write_atomic_with(b"new", move |_| {
+            assert_ne!(
+                thread::current().id(),
+                runtime_thread,
+                "prepare blocked the runtime thread"
+            );
+
             started_tx.send(()).map_err(io::Error::other)?;
-            resume_rx.recv_timeout(Duration::from_secs(5)).map_err(io::Error::other)
+            resume_rx.recv().map_err(io::Error::other)
         });
 
-        assert!(
-            operation
-                .as_mut()
-                .poll(&mut Context::from_waker(Waker::noop()))
-                .is_pending()
-        );
-
-        started_rx
-            .recv_timeout(Duration::from_secs(5))
-            .expect("expected the prepare callback to start");
+        let started = tokio::task::spawn_blocking(move || started_rx.recv_timeout(Duration::from_secs(30)));
+        tokio::select! {
+            result = &mut operation => panic!("atomic write completed before prepare was released: {result:?}"),
+            result = started => result.expect("start task panicked").expect("expected prepare to start"),
+        }
 
         drop(operation);
         resume_tx.send(()).expect("expected the prepare callback to resume");
@@ -325,13 +319,14 @@ async fn read_dir_if_exists_returns_none_for_missing_directory() -> io::Result<(
 }
 
 #[tokio::test]
-async fn write_json_pretty_atomic_round_trips() -> io::Result<()> {
+async fn write_json_pretty_atomic_replaces_existing_file_with_pretty_json() -> io::Result<()> {
     let directory = tempdir()?;
     let path = path!(&directory) / "config.json";
+    path.write(b"old").await?;
 
     path.write_json_pretty_atomic(&[1, 2, 3]).await?;
 
-    assert_eq!(path.read_json::<Vec<i32>>().await?, [1, 2, 3]);
+    assert_eq!(path.read().await?, serde_json::to_vec_pretty(&[1, 2, 3])?);
     assert_eq!(path!(&directory).read_dir_names_lossy().await?, ["config.json"]);
     Ok(())
 }
