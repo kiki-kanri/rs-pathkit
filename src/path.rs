@@ -25,16 +25,12 @@ use serde::{
     Serialize,
 };
 
-/// An owned filesystem path.
+/// An owned path with the component-wise equality, hashing, and ordering of [`PathBuf`].
 ///
-/// Dereferences to [`std::path::Path`]; inherent methods that share a name with a std method
-/// shadow it and return an owned [`Path`]. Equality, hashing, and ordering follow [`PathBuf`], not
-/// filesystem identity.
+/// The `/` operator follows [`Path::join`]. As with [`std::path::Path::with_extension`] and
+/// [`std::path::Path::with_added_extension`], a separator in the extension causes a panic.
 ///
-/// Serde delegates to [`PathBuf`], so serializing a non-UTF-8 path fails. [`fmt::Display`]
-/// replaces invalid Unicode with `U+FFFD`.
-///
-/// The `/` operator joins like [`Path::join`]: an absolute right-hand side replaces the base.
+/// Serialization requires UTF-8. [`fmt::Display`] replaces invalid Unicode with `U+FFFD`.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, AsRef, From, Into)]
 #[as_ref(StdPath, OsStr, PathBuf)]
 #[from(&str, &OsStr, &StdPath, &PathBuf, String, std::ffi::OsString, PathBuf)]
@@ -42,24 +38,20 @@ use serde::{
 pub struct Path(PathBuf);
 
 impl Path {
-    /// Copies the path data; use [`Path::from`] to take ownership of an existing buffer.
     pub fn new(path: impl AsRef<StdPath>) -> Self {
         Self(path.as_ref().to_path_buf())
     }
 
-    /// Wraps [`std::path::absolute`], so `..` stays on Unix; use [`Self::absolutize`] to resolve it
-    /// lexically.
+    /// Follows [`std::path::absolute`], which preserves `..` on Unix.
     pub fn absolute(&self) -> io::Result<Self> {
         std::path::absolute(&self.0).map(Self)
     }
 
-    /// Makes the path absolute against the current working directory and resolves `.` and `..`
-    /// lexically, without resolving symlinks or requiring the path to exist. `..` past the root stays
-    /// at the root; an empty path resolves to the current working directory.
+    /// Resolves `.` and `..` lexically against the current working directory. An empty path yields
+    /// the working directory, and `..` at the root stays there.
     ///
-    /// Lexical `..` handling can differ from the filesystem when a preceding component is a
-    /// symlink; use [`SyncFsOps::canonicalize_sync`](crate::sync_fs_ops::SyncFsOps::canonicalize_sync)
-    /// when the path must exist and match the filesystem.
+    /// This does not access the named path. To resolve symlinks on disk, use
+    /// [`SyncFsOps::canonicalize_sync`](crate::sync_fs_ops::SyncFsOps::canonicalize_sync).
     pub fn absolutize(&self) -> io::Result<Self> {
         #[cfg(all(unix, not(target_os = "cygwin")))]
         if self.0.is_absolute() {
@@ -69,9 +61,8 @@ impl Path {
         Ok(Self(self.0.absolutize()?.into_owned()))
     }
 
-    /// Like [`Self::absolutize`], but resolves a relative path against `base` instead of the
-    /// current working directory. `base` is used as given: a relative `base` gives a relative
-    /// result, and its own `..` components are not resolved.
+    /// Like [`Self::absolutize`] with an explicit base. For relative input, a relative base gives
+    /// a relative result, and `..` components in the base are taken literally.
     #[must_use]
     pub fn absolutize_from(&self, base: impl AsRef<StdPath>) -> Self {
         #[cfg(all(unix, not(target_os = "cygwin")))]
@@ -111,7 +102,6 @@ impl Path {
             return Self::from(self.as_path());
         }
 
-        // Only the input's ".." cancels components. A ".." in the base is itself a component.
         let path_parts = bytes
             .rsplit(|&b| b == b'/')
             .filter(|&part| !matches!(part, b"" | b"."))
@@ -124,25 +114,27 @@ impl Path {
             .take_while(|&part| part != b"/")
             .map(|part| (part, false));
 
-        let mut parents = 0_usize;
-        let parts = path_parts.chain(base_parts).filter_map(move |(part, parent)| {
-            if parent {
-                parents += 1;
-                None
-            } else if parents > 0 {
-                parents -= 1;
-                None
-            } else {
-                Some(part)
-            }
-        });
+        let mut components_to_skip = 0_usize;
+        let parts = path_parts
+            .chain(base_parts)
+            .filter_map(move |(part, cancels_preceding)| {
+                if cancels_preceding {
+                    components_to_skip += 1;
+                    None
+                } else if components_to_skip > 0 {
+                    components_to_skip -= 1;
+                    None
+                } else {
+                    Some(part)
+                }
+            });
 
-        // Count surviving bytes from the end so even a long path that collapses to "/" needs no stack.
-        let size = parts.clone().map(|part| part.len() + 1).sum::<usize>();
+        // Scanning backwards avoids a component stack even when a long path collapses to "/".
+        let len_with_separators = parts.clone().map(|part| part.len() + 1).sum::<usize>();
         let len = if absolute || base.has_root() {
-            size.max(1)
+            len_with_separators.max(1)
         } else {
-            size.saturating_sub(1)
+            len_with_separators.saturating_sub(1)
         };
 
         // Normalization only removes bytes. When the lengths match, the ordinary join is already exact.
@@ -175,17 +167,11 @@ impl Path {
         self.0.parent().map(Self::new)
     }
 
-    /// # Panics
-    ///
-    /// Panics if `extension` contains a path separator, as the std method does.
     #[must_use]
     pub fn with_added_extension<S: AsRef<OsStr>>(&self, extension: S) -> Self {
         Self(self.0.with_added_extension(extension))
     }
 
-    /// # Panics
-    ///
-    /// Panics if `extension` contains a path separator, as the std method does.
     #[must_use]
     pub fn with_extension<S: AsRef<OsStr>>(&self, extension: S) -> Self {
         Self(self.0.with_extension(extension))
@@ -258,7 +244,6 @@ impl fmt::Display for Path {
 impl<P: AsRef<StdPath>> Div<P> for Path {
     type Output = Path;
 
-    /// Reuses the left-hand buffer.
     fn div(mut self, rhs: P) -> Path {
         self.0.push(rhs);
         self
@@ -281,7 +266,6 @@ mod tests {
             HashMap,
         },
         env,
-        path::MAIN_SEPARATOR,
     };
 
     use super::*;
@@ -289,49 +273,36 @@ mod tests {
 
     #[test]
     fn absolutize_resolves_dot_components_lexically() -> io::Result<()> {
-        let base = if cfg!(windows) { r"C:\base" } else { "/base" };
-        let expected = Path::new(base).join("b");
+        let expected = path!(env::current_dir()?) / "b";
+        for input in [path!("a/../b"), expected.clone(), &expected / "." / "c" / ".." / ""] {
+            assert_eq!(input.absolutize()?, expected);
+        }
 
-        assert_eq!(path!("a/../b").absolutize_from(base), expected);
-        assert_eq!(
-            path!("../../b").absolutize_from(base),
-            Path::new(base).with_file_name("b")
-        );
-
-        assert_eq!(path!("a/../b").absolutize()?, path!(env::current_dir()?) / "b");
         Ok(())
     }
 
     #[test]
-    fn owned_and_borrowed_div_join_without_changing_the_base() {
-        let base = path!("base");
-        let expected = Path::from(format!("base{MAIN_SEPARATOR}sub"));
-
-        assert_eq!(&base / "sub", expected);
-        assert_eq!(base.clone() / path!("sub"), expected);
-        assert_eq!(base, path!("base"));
-    }
-
-    #[test]
-    fn div_with_absolute_operand_replaces_base() {
-        let absolute = if cfg!(windows) { r"C:\abs" } else { "/abs" };
-        assert_eq!(path!("base") / absolute, path!(absolute));
-    }
-
-    #[test]
-    fn join_and_with_file_name_preserve_std_path_spelling() {
+    fn join_div_and_with_file_name_preserve_std_path_spelling() {
         for (base, rhs) in [
             ("", "./file"),
+            ("base", "sub"),
             ("a//b/./", ""),
+            ("a/.", "file"),
             ("a/..", "file"),
+            ("..", "file"),
+            ("/", "file"),
             ("a/file", "/rooted"),
             (r"C:\a\file", r"\rooted"),
             (r"C:\a\file", r"D:relative"),
+            (r"C:\base", r"D:\abs"),
             (r"\\?\C:\a\file", r"..\b\.\file"),
         ] {
             let path = Path::new(base);
             let base = StdPath::new(base);
-            assert_eq!(path.join(rhs).as_os_str(), base.join(rhs).as_os_str());
+            let joined = base.join(rhs);
+            assert_eq!(path.join(rhs).as_os_str(), joined.as_os_str());
+            assert_eq!((&path / rhs).as_os_str(), joined.as_os_str());
+            assert_eq!((path.clone() / rhs).as_os_str(), joined.as_os_str());
             assert_eq!(
                 path.with_file_name(rhs).as_os_str(),
                 base.with_file_name(rhs).as_os_str()
@@ -355,11 +326,16 @@ mod tests {
     }
 
     #[test]
-    fn absolutize_from_handles_empty_path_and_relative_base() {
+    fn absolutize_from_resolves_against_the_supplied_base() {
         let base = if cfg!(windows) { r"C:\base" } else { "/base" };
-        assert_eq!(path!("").absolutize_from(base), path!(base));
-        assert_eq!(path!("a/../b").absolutize_from("rel"), path!("rel") / "b");
-        assert!(!path!("x").absolutize_from("rel").is_absolute());
+        for (input, base, expected) in [
+            ("", base, Path::new(base)),
+            ("a/../b", base, Path::new(base).join("b")),
+            ("../../b", base, Path::new(base).with_file_name("b")),
+            ("a/../b", "rel", path!("rel") / "b"),
+        ] {
+            assert_eq!(Path::new(input).absolutize_from(base), expected);
+        }
     }
 
     #[cfg(all(unix, not(target_os = "cygwin")))]
@@ -369,9 +345,25 @@ mod tests {
 
         let cases: &[(&[u8], &[u8], &[u8])] = &[
             (b"", b"//a///b/.", b"//a///b/."),
+            (b"x", b".", b"./x"),
+            (b"./x", b"./rel", b"./rel/x"),
+            (b"x", b"/", b"/x"),
+            (b"x", b"/base/", b"/base/x"),
+            (b"..", b"/", b"/"),
+            (b"a/..", b"", b""),
+            (b"...", b"", b"..."),
             (b"x/../../y", b"./a/../b/", b"./a/../y"),
             (b"../../x", b"rel", b"x"),
+            (b"/", b"unused", b"/"),
+            (b"/..", b"unused", b"/"),
+            (b"/.hidden/a..b", b"unused", b"/.hidden/a..b"),
             (b"//a/../.././\xff//", b"unused", b"/\xff"),
+            (b"a/\xff/../../\0y", b"base", b"base/\0y"),
+            (
+                "a/../e\u{301}\u{200b} b".as_bytes(),
+                b"",
+                "e\u{301}\u{200b} b".as_bytes(),
+            ),
         ];
 
         for &(path, base, expected) in cases {
