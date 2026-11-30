@@ -1,5 +1,50 @@
 # Changelog
 
+## v4.0.4
+
+[compare changes](https://github.com/kiki-kanri/rs-pathkit/compare/v4.0.3...v4.0.4)
+
+### 🔥 Performance
+
+- **path:** Reduce allocations in joins and Unix path normalization ([ef15398](https://github.com/kiki-kanri/rs-pathkit/commit/ef15398))
+
+### 🩹 Fixes
+
+- **scripts:** Decide unused-import removal per file in fix.sh ([e0e79c3](https://github.com/kiki-kanri/rs-pathkit/commit/e0e79c3))
+
+### 💅 Refactors
+
+- **scripts:** Simplify unused-import handling in fix.sh ([4ae070c](https://github.com/kiki-kanri/rs-pathkit/commit/4ae070c))
+- **fs:** Share atomic publishing and directory traversal logic ([7ab9a98](https://github.com/kiki-kanri/rs-pathkit/commit/7ab9a98))
+- **path:** Clarify lexical normalization and consolidate path tests ([5561af5](https://github.com/kiki-kanri/rs-pathkit/commit/5561af5))
+
+### 📖 Documentation
+
+- **fs:** Clarify atomic publication and async cancellation ([320bf7a](https://github.com/kiki-kanri/rs-pathkit/commit/320bf7a))
+
+### 🏡 Chore
+
+- Refocus lints on correctness and enforce them in CI ([87fa40b](https://github.com/kiki-kanri/rs-pathkit/commit/87fa40b))
+- Resolve dylint and clippy findings ([634ce4f](https://github.com/kiki-kanri/rs-pathkit/commit/634ce4f))
+- Drop noisy result lints and rework fix.sh target handling ([cd438db](https://github.com/kiki-kanri/rs-pathkit/commit/cd438db))
+- Remove expect attributes for dropped result lints ([5a9d4ee](https://github.com/kiki-kanri/rs-pathkit/commit/5a9d4ee))
+- Update `upgrade-dependencies.sh` ([472b6d3](https://github.com/kiki-kanri/rs-pathkit/commit/472b6d3))
+- Retain symbols and line tables for benchmarks ([d04d928](https://github.com/kiki-kanri/rs-pathkit/commit/d04d928))
+- **lints:** Forbid unsafe code in the library ([ad29773](https://github.com/kiki-kanri/rs-pathkit/commit/ad29773))
+
+### ✅ Tests
+
+- Simplify filesystem assertions and trim dev dependencies ([70bed63](https://github.com/kiki-kanri/rs-pathkit/commit/70bed63))
+- **fs:** Strengthen coverage of atomic writes and filesystem edge cases ([aeb37fd](https://github.com/kiki-kanri/rs-pathkit/commit/aeb37fd))
+
+### 🤖 CI
+
+- Include ignored tests in coverage runs ([3212d70](https://github.com/kiki-kanri/rs-pathkit/commit/3212d70))
+
+### ❤️ Contributors
+
+- Kiki-kanri
+
 ## v4.0.3
 
 [compare changes](https://github.com/kiki-kanri/rs-pathkit/compare/v4.0.2...v4.0.3)
