@@ -287,10 +287,8 @@ windows-sys = { version = "0.61.2", features = ["Win32_Foundation"] }
 
 # Test/example/bench-only dependencies.
 [dev-dependencies]
-anyhow = "1.0.105"
-libc = "0.2.191"
 tempfile = "3.27.0"
-tokio = { version = "1.54.1", features = ["io-util", "macros", "rt"] }
+tokio = { version = "1.54.1", features = ["macros"] }
 
 # -----------------------------------------------------------------------------
 # Target-specific development dependencies
@@ -298,7 +296,7 @@ tokio = { version = "1.54.1", features = ["io-util", "macros", "rt"] }
 
 # Unix-only test deps.
 [target.'cfg(unix)'.dev-dependencies]
-
+libc = "0.2.191"
 
 # Windows-only test deps.
 [target.'cfg(windows)'.dev-dependencies]

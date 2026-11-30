@@ -5,7 +5,6 @@ use std::{
     io,
 };
 
-use anyhow::anyhow;
 use pathkit::{
     async_fs_ops::AsyncFsOps,
     path,
@@ -13,12 +12,8 @@ use pathkit::{
 };
 use tempfile::tempdir;
 
-fn expect_error<T, E>(result: anyhow::Result<T, E>) -> anyhow::Result<E> {
-    result.err().ok_or_else(|| anyhow!("expected an error"))
-}
-
 #[tokio::test]
-async fn rename_to_moves_file_and_returns_destination() -> anyhow::Result<()> {
+async fn rename_to_moves_file_and_returns_destination() -> io::Result<()> {
     let directory = tempdir()?;
     let source = path!(&directory) / "source.txt";
     let renamed = path!(&directory) / "renamed.txt";
@@ -31,7 +26,7 @@ async fn rename_to_moves_file_and_returns_destination() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
-async fn read_dir_entries_returns_usable_async_entries() -> anyhow::Result<()> {
+async fn read_dir_entries_returns_usable_async_entries() -> io::Result<()> {
     let directory = tempdir()?;
     let file = path!(&directory) / "file.txt";
     file.write(b"content").await?;
@@ -54,7 +49,7 @@ async fn read_dir_entries_returns_usable_async_entries() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
-async fn read_dir_names_and_paths_list_children() -> anyhow::Result<()> {
+async fn read_dir_names_and_paths_list_children() -> io::Result<()> {
     let directory = tempdir()?;
     (path!(&directory) / "a.txt").write(b"").await?;
     (path!(&directory) / "b").create_dir().await?;
@@ -80,7 +75,7 @@ async fn read_dir_names_and_paths_list_children() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
-async fn persist_to_replaces_destination() -> anyhow::Result<()> {
+async fn persist_to_replaces_destination() -> io::Result<()> {
     let directory = tempdir()?;
     let source = path!(&directory) / "prepared.tmp";
     let dest = path!(&directory) / "dest.txt";
@@ -95,12 +90,15 @@ async fn persist_to_replaces_destination() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
-async fn write_atomic_with_prepare_panic_surfaces_as_io_error_and_temporary_file_removed() -> anyhow::Result<()> {
+async fn write_atomic_with_prepare_panic_surfaces_as_io_error_and_temporary_file_removed() -> io::Result<()> {
     let directory = tempdir()?;
     let file = path!(&directory) / "config.json";
     file.write(b"old").await?;
 
-    let error = expect_error(file.write_atomic_with(b"new", |_| panic!("prepare panicked")).await)?;
+    let error = file
+        .write_atomic_with(b"new", |_| panic!("prepare panicked"))
+        .await
+        .expect_err("expected the prepare panic to surface as an I/O error");
 
     assert_eq!(error.kind(), io::ErrorKind::Other);
     assert_eq!(file.read().await?, b"old");
@@ -109,7 +107,7 @@ async fn write_atomic_with_prepare_panic_surfaces_as_io_error_and_temporary_file
 }
 
 #[tokio::test]
-async fn if_exists_methods_return_none_or_false_for_missing_path() -> anyhow::Result<()> {
+async fn if_exists_methods_return_none_or_false_for_missing_path() -> io::Result<()> {
     let directory = tempdir()?;
     let missing = path!(&directory) / "missing";
 
@@ -122,7 +120,7 @@ async fn if_exists_methods_return_none_or_false_for_missing_path() -> anyhow::Re
 }
 
 #[tokio::test]
-async fn if_exists_methods_return_values_for_existing_path() -> anyhow::Result<()> {
+async fn if_exists_methods_return_values_for_existing_path() -> io::Result<()> {
     let directory = tempdir()?;
     let file = path!(&directory) / "file.txt";
     file.write(b"content").await?;
@@ -143,7 +141,7 @@ async fn if_exists_methods_return_values_for_existing_path() -> anyhow::Result<(
 
 #[cfg(unix)]
 #[tokio::test]
-async fn symlink_metadata_if_exists_returns_some_for_dangling_symlink() -> anyhow::Result<()> {
+async fn symlink_metadata_if_exists_returns_some_for_dangling_symlink() -> io::Result<()> {
     let directory = tempdir()?;
     let link = path!(&directory) / "link";
     link.symlink_to(path!(&directory) / "missing").await?;
@@ -162,19 +160,19 @@ async fn symlink_metadata_if_exists_returns_some_for_dangling_symlink() -> anyho
 
 #[cfg(unix)]
 #[tokio::test]
-async fn if_exists_methods_propagate_errors_other_than_not_found() -> anyhow::Result<()> {
+async fn if_exists_methods_propagate_errors_other_than_not_found() -> io::Result<()> {
     let directory = tempdir()?;
     let blocker = path!(&directory) / "blocker";
     blocker.write(b"file").await?;
     let child = &blocker / "child";
 
     let errors = [
-        expect_error(child.read_if_exists().await)?,
-        expect_error(child.read_to_string_if_exists().await)?,
-        expect_error(child.metadata_if_exists().await)?,
-        expect_error(child.symlink_metadata_if_exists().await)?,
-        expect_error(child.remove_file_if_exists().await)?,
-        expect_error(child.read_dir_if_exists().await)?,
+        child.read_if_exists().await.unwrap_err(),
+        child.read_to_string_if_exists().await.unwrap_err(),
+        child.metadata_if_exists().await.unwrap_err(),
+        child.symlink_metadata_if_exists().await.unwrap_err(),
+        child.remove_file_if_exists().await.unwrap_err(),
+        child.read_dir_if_exists().await.unwrap_err(),
     ];
 
     for error in errors {
@@ -185,43 +183,47 @@ async fn if_exists_methods_propagate_errors_other_than_not_found() -> anyhow::Re
 }
 
 #[tokio::test]
-async fn json_round_trips_unsized_values() -> anyhow::Result<()> {
+async fn json_round_trips_unsized_values() -> io::Result<()> {
     let directory = tempdir()?;
     let file = path!(&directory) / "data.json";
-    let values = vec![1, 2, 3];
+    let values: &[i32] = &[1, 2, 3];
 
-    file.write_json_pretty(values.as_slice()).await?;
+    file.write_json_pretty(values).await?;
 
     assert_eq!(file.read_json::<Vec<i32>>().await?, values);
     Ok(())
 }
 
 #[tokio::test]
-async fn read_json_missing_file_returns_wrapped_io_error() -> anyhow::Result<()> {
+async fn read_json_missing_file_returns_wrapped_io_error() -> io::Result<()> {
     let directory = tempdir()?;
     let missing = path!(&directory) / "missing.json";
 
-    let error = expect_error(missing.read_json::<serde_json::Value>().await)?;
+    let error = missing
+        .read_json::<serde_json::Value>()
+        .await
+        .expect_err("expected a missing file error");
 
-    assert!(error.is_io());
     assert_eq!(error.io_error_kind(), Some(io::ErrorKind::NotFound));
     Ok(())
 }
 
 #[tokio::test]
-async fn write_json_pretty_missing_parent_returns_wrapped_io_error() -> anyhow::Result<()> {
+async fn write_json_pretty_missing_parent_returns_wrapped_io_error() -> io::Result<()> {
     let directory = tempdir()?;
     let file = path!(&directory) / "missing" / "data.json";
 
-    let error = expect_error(file.write_json_pretty(&[1, 2, 3]).await)?;
+    let error = file
+        .write_json_pretty(&[1, 2, 3])
+        .await
+        .expect_err("expected a missing parent error");
 
-    assert!(error.is_io());
     assert_eq!(error.io_error_kind(), Some(io::ErrorKind::NotFound));
     Ok(())
 }
 
 #[tokio::test]
-async fn create_parent_dir_all_creates_missing_ancestors() -> anyhow::Result<()> {
+async fn create_parent_dir_all_creates_missing_ancestors() -> io::Result<()> {
     let directory = tempdir()?;
     let file = path!(&directory) / "nested" / "parent" / "file.txt";
 
@@ -234,13 +236,12 @@ async fn create_parent_dir_all_creates_missing_ancestors() -> anyhow::Result<()>
 }
 
 #[tokio::test]
-async fn create_parent_dir_all_without_parent_is_noop() -> anyhow::Result<()> {
-    path!("").create_parent_dir_all().await?;
-    Ok(())
+async fn create_parent_dir_all_without_parent_is_noop() -> io::Result<()> {
+    path!("").create_parent_dir_all().await
 }
 
 #[tokio::test]
-async fn link_methods_use_the_receiver_as_the_new_link() -> anyhow::Result<()> {
+async fn link_methods_use_the_receiver_as_the_new_link() -> io::Result<()> {
     let directory = tempdir()?;
     let target = path!(&directory) / "target";
     let hard = path!(&directory) / "hard";
@@ -262,9 +263,8 @@ async fn link_methods_use_the_receiver_as_the_new_link() -> anyhow::Result<()> {
 }
 
 #[test]
-fn dropping_an_in_flight_atomic_write_still_publishes_it() -> anyhow::Result<()> {
+fn dropping_an_in_flight_atomic_write_still_publishes_it() -> io::Result<()> {
     use std::{
-        future::Future,
         task::{
             Context,
             Waker,
@@ -280,10 +280,10 @@ fn dropping_an_in_flight_atomic_write_still_publishes_it() -> anyhow::Result<()>
     runtime.block_on(async {
         let (started_tx, started_rx) = std::sync::mpsc::channel();
         let (resume_tx, resume_rx) = std::sync::mpsc::channel();
-        let mut operation = Box::pin(dest.write_atomic_with(b"new", move |_| {
+        let mut operation = dest.write_atomic_with(b"new", move |_| {
             started_tx.send(()).map_err(io::Error::other)?;
             resume_rx.recv_timeout(Duration::from_secs(5)).map_err(io::Error::other)
-        }));
+        });
 
         assert!(
             operation
@@ -292,11 +292,13 @@ fn dropping_an_in_flight_atomic_write_still_publishes_it() -> anyhow::Result<()>
                 .is_pending()
         );
 
-        started_rx.recv_timeout(Duration::from_secs(5))?;
+        started_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("expected the prepare callback to start");
+
         drop(operation);
-        resume_tx.send(())?;
-        Ok::<(), anyhow::Error>(())
-    })?;
+        resume_tx.send(()).expect("expected the prepare callback to resume");
+    });
 
     // Dropping the runtime waits for the blocking task to finish.
     drop(runtime);
@@ -306,7 +308,7 @@ fn dropping_an_in_flight_atomic_write_still_publishes_it() -> anyhow::Result<()>
 }
 
 #[tokio::test]
-async fn read_dir_if_exists_returns_none_for_missing_directory() -> anyhow::Result<()> {
+async fn read_dir_if_exists_returns_none_for_missing_directory() -> io::Result<()> {
     let directory = tempdir()?;
     (path!(&directory) / "a.txt").write(b"").await?;
 
@@ -314,19 +316,16 @@ async fn read_dir_if_exists_returns_none_for_missing_directory() -> anyhow::Resu
     let mut read_dir = path!(&directory)
         .read_dir_if_exists()
         .await?
-        .ok_or_else(|| anyhow!("expected an existing directory"))?;
+        .expect("expected an existing directory");
 
-    let entry = read_dir
-        .next_entry()
-        .await?
-        .ok_or_else(|| anyhow!("expected one entry"))?;
+    let entry = read_dir.next_entry().await?.expect("expected one entry");
 
     assert_eq!(entry.path(), path!(&directory) / "a.txt");
     Ok(())
 }
 
 #[tokio::test]
-async fn write_json_pretty_atomic_round_trips() -> anyhow::Result<()> {
+async fn write_json_pretty_atomic_round_trips() -> io::Result<()> {
     let directory = tempdir()?;
     let path = path!(&directory) / "config.json";
 
