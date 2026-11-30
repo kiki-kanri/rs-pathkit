@@ -28,7 +28,6 @@ static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 pub(crate) fn stage(dest: &Path) -> io::Result<(TempGuard, File, Option<fs::Permissions>)> {
     let (guard, file) = create_temp_sibling(dest)?;
 
-    // A symlink is replaced rather than followed, so its target's mode is not consulted.
     #[cfg(unix)]
     let inherited = match crate::sync_fs_ops::none_if_not_found(fs::symlink_metadata(dest))? {
         Some(metadata) if metadata.is_file() => {
@@ -86,7 +85,6 @@ pub(crate) fn persist(source: &StdPath, dest: &StdPath) -> io::Result<()> {
     place_durably(file, dest, |dest| rename_retrying(source, dest))
 }
 
-/// Removes the temporary file on errors and unwinding unless disarmed.
 #[derive(Debug)]
 pub(crate) struct TempGuard {
     pub(crate) path: Path,
@@ -160,9 +158,7 @@ fn place_durably(file: File, dest: &StdPath, place: impl FnOnce(&StdPath) -> io:
     Ok(())
 }
 
-/// Retries while another process (typically antivirus or the search indexer) briefly holds the
-/// destination or the freshly written source open, which surfaces as a sharing, lock, or
-/// access-denied error. A permanent access-denied error is returned after the retry budget.
+// Antivirus and search indexers can briefly deny rename access to either path.
 #[cfg(windows)]
 fn rename_retrying(source: &StdPath, dest: &StdPath) -> io::Result<()> {
     use std::{

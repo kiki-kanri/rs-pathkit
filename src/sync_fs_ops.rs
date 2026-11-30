@@ -38,30 +38,20 @@ use crate::{
     },
 };
 
-/// Blocking filesystem operations for paths.
+/// Direct filesystem wrappers use the corresponding [`std::fs`] functions. `copy_file_sync`
+/// calls [`fs::copy`], `try_exists_sync` calls [`fs::exists`], and `open*` use
+/// [`File::open`] and [`OpenOptions::open`].
 ///
-/// Methods without their own docs wrap the std function they are named after (`copy_file` wraps
-/// [`fs::copy`], `open*` wrap [`File::open`] / [`OpenOptions::open`]). Rules shared by all methods:
-///
-/// - Metadata and type checks follow symlinks, except `is_symlink_sync` and `symlink_metadata*`. Type checks return
-///   `Err` for a missing path, not `false`.
-/// - Multi-step operations are not transactional; a failure can leave partial changes.
-/// - `read_dir_{entries,names_lossy,paths}_sync` return entries in filesystem iteration order and fail as a whole on
-///   the first iteration error.
-/// - `*_if_exists` methods map only [`io::ErrorKind::NotFound`] to `None` / `false`; other errors, such as a
-///   non-directory parent component, are returned.
-/// - JSON methods wrap filesystem failures with [`serde_json::Error::io`]; use [`serde_json::Error::io_error_kind`] to
-///   inspect them.
+/// - Metadata and type checks follow symlinks unless they query the link itself. A missing path is
+///   an error for type checks.
+/// - Directory collection methods preserve filesystem iteration order and fail on the first entry error.
+/// - `*_if_exists` methods convert only [`io::ErrorKind::NotFound`] to `None` or `false`.
+/// - JSON methods expose filesystem error kinds through [`serde_json::Error::io_error_kind`].
 pub trait SyncFsOps {
-    /// Starts a replacement of `self` that is written through the returned [`AtomicWriter`] and
-    /// becomes visible only on [`AtomicWriter::commit`]. Use it when the contents are streamed or
-    /// written by another library through [`AtomicWriter::path`]; otherwise prefer
-    /// [`Self::write_atomic_sync`].
-    ///
     /// # Errors
     ///
-    /// Fails with [`io::ErrorKind::InvalidInput`] when the path has no file name (such as `/` or a
-    /// path ending in `..`).
+    /// Returns [`io::ErrorKind::InvalidInput`] when the destination has no file name. The same
+    /// validation applies to [`Self::write_atomic_with_sync`] and its wrappers.
     fn atomic_writer_sync(&self) -> io::Result<AtomicWriter>;
 
     fn canonicalize_sync(&self) -> io::Result<Path>;
@@ -78,13 +68,12 @@ pub trait SyncFsOps {
 
     fn create_dir_sync(&self) -> io::Result<()>;
 
-    /// Creates the lexical parent and its missing ancestors; does nothing when there is no parent.
+    /// Succeeds without changes when there is no lexical parent.
     fn create_parent_dir_all_sync(&self) -> io::Result<()>;
 
-    /// Removes everything inside the directory but keeps the directory itself, creating it (with
-    /// parents) when missing. Child symlinks are removed without touching their targets; a symlink
-    /// at `self` is followed, so its target directory is emptied. Keep the directory path stable
-    /// during iteration, as children are removed by path.
+    /// Creates missing directories and follows a symlink at `self`. Child symlinks are removed
+    /// without following them. Keep the directory path stable during iteration, as children are
+    /// removed by path and a failure can leave some entries removed.
     fn empty_dir_sync(&self) -> io::Result<()>;
 
     fn try_exists_sync(&self) -> io::Result<bool>;
@@ -117,16 +106,13 @@ pub trait SyncFsOps {
 
     fn open_with_options_sync(&self, options: &OpenOptions) -> io::Result<File>;
 
-    /// Syncs this regular file, renames it over `dest`, and on Unix syncs `dest`'s directory. The
-    /// file keeps its own permissions. On Windows, transient replace failures are retried as in
-    /// [`Self::write_atomic_with_sync`]. Keep the source name bound to the same file until the
-    /// operation finishes, as syncing the file and renaming the source are separate steps.
+    /// Syncs the source file before moving it with [`fs::rename`]. Keep the source name bound to
+    /// the same file throughout the operation. On Windows, the source must be writable so its
+    /// buffers can be flushed. See [`Self::write_atomic_with_sync`] for directory syncing and retries.
     ///
     /// # Errors
     ///
-    /// Fails with [`io::ErrorKind::InvalidInput`] for a symlink or other non-regular source. A
-    /// `dest` on another filesystem fails instead of being copied. On Windows the source must be
-    /// writable.
+    /// Returns [`io::ErrorKind::InvalidInput`] for a symlink or other non-regular source.
     fn persist_to_sync(&self, dest: impl AsRef<StdPath>) -> io::Result<Path>;
 
     fn read_dir_entries_sync(&self) -> io::Result<Vec<PathEntry>>;
@@ -159,13 +145,12 @@ pub trait SyncFsOps {
 
     fn remove_file_sync(&self) -> io::Result<()>;
 
-    /// Not durable across a crash; use [`Self::persist_to_sync`] when it must be.
+    /// [`Self::persist_to_sync`] additionally syncs the file before renaming.
     fn rename_to_sync(&self, dest: impl AsRef<StdPath>) -> io::Result<Path>;
 
     fn set_permissions_sync(&self, permissions: Permissions) -> io::Result<()>;
 
-    /// Makes `self` a symlink to `target`, stored exactly as given, so a relative target resolves
-    /// against the link's directory.
+    /// A relative `target` resolves against the link's directory.
     #[cfg(unix)]
     fn symlink_to_sync(&self, target: impl AsRef<StdPath>) -> io::Result<()>;
 
@@ -173,31 +158,28 @@ pub trait SyncFsOps {
 
     fn symlink_metadata_sync(&self) -> io::Result<Metadata>;
 
-    /// Sets the modification time to now, creating an empty file when missing. Never truncates. A
-    /// symlink is followed; a dangling one gets its target created.
+    /// Updates the modification time of an existing file or directory. Follows symlinks and
+    /// creates an empty file at a missing target.
     fn touch_sync(&self) -> io::Result<()>;
 
-    /// Writes to a temporary sibling file, syncs it, and renames it over `self`, so readers see
-    /// either the old or the new contents. See [`Self::write_atomic_with_sync`].
+    /// Uses the replacement behavior documented in [`Self::write_atomic_with_sync`].
     fn write_atomic_sync(&self, contents: impl AsRef<[u8]>) -> io::Result<()>;
 
-    /// Like [`Self::write_atomic_sync`], but runs `prepare` on the still-empty temporary file first
-    /// to change its metadata in place (for example permissions or ACLs); it must not replace or
-    /// write the file.
+    /// Runs `prepare` after setting the temporary sibling's permissions and before writing any
+    /// contents. `prepare` may change metadata in place and must leave the file and its contents intact.
     ///
-    /// On Unix the result keeps the permission bits of an existing regular file at `self`, but not
-    /// its owner. Otherwise creation requests `0600`, subject to the umask or default ACL.
-    /// On Windows it inherits the directory ACL. `prepare` runs
-    /// afterwards and can override either. A symlink at `self` is replaced by a regular file rather
-    /// than followed. A writer able to replace the temporary directory entry can change which file
-    /// is published. On failure, removing the temporary file is attempted but not guaranteed. On
-    /// Windows, a replace that fails because another process briefly holds a file open is retried
-    /// for about one second.
+    /// On Unix the replacement copies the existing regular file's `0o777` permission bits and
+    /// retains the temporary file's owner. Creation requests `0o600`, subject to the umask or
+    /// default ACL. On Windows the temporary file inherits the directory ACL.
     ///
-    /// # Errors
+    /// Readers see the old file or the fully written replacement. The staged file is synced before
+    /// rename, which replaces a destination symlink itself. The temporary path must stay bound to
+    /// the staged file until publication, and cleanup after a failure is best effort.
     ///
-    /// Fails like [`Self::atomic_writer_sync`]. Needs write permission on the parent directory, so it
-    /// can fail where [`Self::write_sync`] to an existing writable file succeeds.
+    /// Publication requires write access to the destination directory. On Unix it opens the
+    /// directory for reading first and syncs it after the destination changes, so syncing the
+    /// directory can fail after replacement. On Windows rename retries sharing, lock, and
+    /// access-denied errors for about one second.
     fn write_atomic_with_sync(
         &self,
         contents: impl AsRef<[u8]>,
@@ -455,7 +437,6 @@ impl SyncFsOps for Path {
         prepare: impl FnOnce(&Path) -> io::Result<()>,
     ) -> io::Result<()> {
         let (temp, mut file, inherited) = atomic_write::stage(self)?;
-        // Apply the inherited mode first so `prepare` can still override it.
         if let Some(mode) = inherited {
             file.set_permissions(mode)?;
         }
@@ -480,8 +461,8 @@ impl SyncFsOps for Path {
     }
 }
 
-/// Metadata and file-type queries do not follow symlinks. On Unix, a retained entry can keep its
-/// directory's file descriptor open after the iterator is dropped.
+/// Uses [`DirEntry::metadata`] and [`DirEntry::file_type`], which query symlinks themselves.
+/// On Unix an entry can keep its directory's file descriptor open after the iterator is dropped.
 #[derive(Debug, From)]
 pub struct PathEntry(DirEntry);
 
@@ -511,13 +492,11 @@ impl PathEntry {
     }
 }
 
-/// A pending replacement of a file, created by [`SyncFsOps::atomic_writer_sync`].
+/// Writes remain in a temporary sibling until commit. Dropping the writer attempts to remove it.
 ///
-/// Writes go to a temporary file next to the destination, created like the one used by
-/// [`SyncFsOps::write_atomic_with_sync`]. On Unix, an existing regular file's permission bits are
-/// applied at commit unless the temporary file's mode was changed, so a read-only destination does
-/// not block writing by path. Dropping the writer without committing tries to remove the temporary
-/// file; readers only ever see the old contents or the complete new ones.
+/// On Unix the inherited permissions described in [`SyncFsOps::write_atomic_with_sync`] are
+/// applied at commit if the temporary permissions still match their initial value. This allows
+/// writes by path even when the destination's mode is read-only.
 #[derive(Debug)]
 pub struct AtomicWriter {
     // Close the file before the temporary path is removed by the guard.
@@ -534,8 +513,7 @@ struct InheritedMode {
 }
 
 impl AtomicWriter {
-    /// The temporary file's path, for libraries that write by path. They must write in place;
-    /// replacing the file at this path is not detected.
+    /// Writes through this path must be in place so commit syncs and publishes the same file.
     pub fn path(&self) -> &Path {
         &self.temp.path
     }
@@ -548,23 +526,14 @@ impl AtomicWriter {
         &mut self.file
     }
 
-    /// Syncs the temporary file and renames it over the destination, as
-    /// [`SyncFsOps::write_atomic_with_sync`] does; on Unix the parent directory is synced too.
-    ///
-    /// # Errors
-    ///
-    /// The destination is unchanged when syncing the file or renaming fails. A failure to sync the
-    /// parent directory is reported after the destination was already replaced.
+    /// Publishes using the replacement behavior in [`SyncFsOps::write_atomic_with_sync`].
     pub fn commit(self) -> io::Result<()> {
         self.finish(PublishMode::Replace)
     }
 
-    /// Like [`Self::commit`], but never replaces an existing destination. Publishes through a hard
-    /// link, so it needs a filesystem with hard links (not FAT or exFAT).
-    ///
-    /// # Errors
-    ///
-    /// Fails with [`io::ErrorKind::AlreadyExists`] when the destination exists.
+    /// Publishes through [`fs::hard_link`], which requires filesystem support and returns
+    /// [`io::ErrorKind::AlreadyExists`] for an existing destination.
+    /// On Unix, a failure to sync the parent directory is reported after the destination link exists.
     pub fn commit_noclobber(self) -> io::Result<()> {
         self.finish(PublishMode::NoClobber)
     }

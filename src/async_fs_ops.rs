@@ -41,16 +41,15 @@ use crate::{
     },
 };
 
-/// Async counterparts of [`SyncFsOps`]; each method behaves like the `_sync` method of the same
-/// name.
+/// Async counterparts of [`SyncFsOps`]. Direct filesystem wrappers use [`tokio::fs`].
 ///
-/// Composite operations (`empty_dir`, `touch`, `write_atomic*`, `persist_to`), `chown`, and
-/// `prepare` callbacks run as a single task on Tokio's blocking pool; panics there surface as
-/// [`io::Error`]. `write_atomic*` copy `contents` before handing it to the blocking pool.
+/// `empty_dir`, `touch`, `write_atomic*`, `write_json_pretty_atomic`, `persist_to`, and `chown`
+/// each run their filesystem work in one Tokio blocking task. That task runs `prepare` when supplied
+/// and reports panics as [`io::Error`]. `write_atomic*` copy `contents` before submitting the task.
+/// JSON serialization and deserialization run on the polling thread.
 ///
 /// With this trait in scope its methods take precedence over the synchronous
-/// [`std::path::Path`] methods of the same name reached through `Deref`, such as `try_exists`,
-/// `is_dir`, `metadata`, and `read_dir`; call `as_path()` to reach the std method.
+/// [`std::path::Path`] methods reached through `Deref`. Call `as_path()` to reach the std methods.
 ///
 /// # Panics
 ///
@@ -58,9 +57,8 @@ use crate::{
 ///
 /// # Cancellation safety
 ///
-/// Dropping a future does not roll back completed changes, and work already handed to the
-/// blocking pool can still run. A canceled write may therefore take effect even if the caller
-/// retries it.
+/// Work already submitted to the blocking pool can still change the filesystem after its
+/// future is dropped.
 #[async_trait::async_trait]
 pub trait AsyncFsOps {
     async fn canonicalize(&self) -> io::Result<Path>;
@@ -125,7 +123,6 @@ pub trait AsyncFsOps {
 
     async fn read_if_exists(&self) -> io::Result<Option<Vec<u8>>>;
 
-    /// Deserialization runs on the polling thread.
     async fn read_json<T: DeserializeOwned>(&self) -> serde_json::Result<T>;
 
     async fn read_link(&self) -> io::Result<Path>;
@@ -165,10 +162,8 @@ pub trait AsyncFsOps {
         prepare: impl for<'a> FnOnce(&'a Path) -> io::Result<()> + Send + 'static,
     ) -> io::Result<()>;
 
-    /// Serialization runs on the polling thread.
     async fn write_json_pretty_atomic<T: Serialize + Sync + ?Sized>(&self, data: &T) -> serde_json::Result<()>;
 
-    /// Serialization runs on the polling thread.
     async fn write_json_pretty<T: Serialize + Sync + ?Sized>(&self, data: &T) -> serde_json::Result<()>;
 
     async fn write(&self, contents: impl AsRef<[u8]> + Send) -> io::Result<()>;
@@ -403,9 +398,8 @@ async fn collect_dir<T>(path: &Path, map_entry: impl Fn(DirEntry) -> T) -> io::R
     Ok(entries)
 }
 
-/// Metadata and file-type queries do not follow symlinks and may run on Tokio's blocking pool. On
-/// Unix, a retained entry can keep its directory's file descriptor open after the stream is
-/// dropped.
+/// Shares the symlink and file descriptor behavior of [`crate::sync_fs_ops::PathEntry`].
+/// [`DirEntry::metadata`] and [`DirEntry::file_type`] use Tokio's blocking pool for filesystem queries.
 #[derive(Debug, From)]
 pub struct AsyncPathEntry(DirEntry);
 
