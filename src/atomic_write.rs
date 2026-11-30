@@ -1,3 +1,5 @@
+#[cfg(not(windows))]
+use std::fs::rename as rename_retrying;
 use std::{
     fs::{
         self,
@@ -22,14 +24,9 @@ use crate::Path;
 const TEMP_FILE_ATTEMPTS: u32 = 64;
 static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-/// Creates the temporary sibling for `dest`, plus the permission bits an existing regular file at
-/// `dest` has on Unix, to be applied with [`InheritedMode::apply`].
-pub(crate) fn stage(dest: &Path) -> io::Result<(File, TempGuard, Option<InheritedMode>)> {
-    let (temp_path, file) = create_temp_sibling(dest)?;
-    let guard = TempGuard {
-        path: temp_path,
-        armed: true,
-    };
+/// Keep the open file after the guard in bindings so early returns close it before cleanup.
+pub(crate) fn stage(dest: &Path) -> io::Result<(TempGuard, File, Option<fs::Permissions>)> {
+    let (guard, file) = create_temp_sibling(dest)?;
 
     // A symlink is replaced rather than followed, so its target's mode is not consulted.
     #[cfg(unix)]
@@ -37,10 +34,7 @@ pub(crate) fn stage(dest: &Path) -> io::Result<(File, TempGuard, Option<Inherite
         Some(metadata) if metadata.is_file() => {
             use std::os::unix::fs::PermissionsExt;
 
-            Some(InheritedMode {
-                created: file.metadata()?.permissions(),
-                inherited: fs::Permissions::from_mode(metadata.permissions().mode() & 0o777),
-            })
+            Some(fs::Permissions::from_mode(metadata.permissions().mode() & 0o777))
         },
         _ => None,
     };
@@ -48,55 +42,26 @@ pub(crate) fn stage(dest: &Path) -> io::Result<(File, TempGuard, Option<Inherite
     #[cfg(not(unix))]
     let inherited = None;
 
-    Ok((file, guard, inherited))
+    Ok((guard, file, inherited))
 }
 
-/// Permission bits to carry over from the replaced file. Applied late, so a temporary file written
-/// by path stays writable even when the destination is read-only.
-#[derive(Debug)]
-pub(crate) struct InheritedMode {
-    created: fs::Permissions,
-    inherited: fs::Permissions,
+#[derive(Clone, Copy)]
+pub(crate) enum PublishMode {
+    Replace,
+    NoClobber,
 }
 
-impl InheritedMode {
-    /// Applies the inherited bits unless the caller already changed the temporary file's mode.
-    pub(crate) fn apply(self, file: &File) -> io::Result<()> {
-        if file.metadata()?.permissions() == self.created {
-            file.set_permissions(self.inherited)?;
+pub(crate) fn publish(file: File, mut guard: TempGuard, dest: &StdPath, mode: PublishMode) -> io::Result<()> {
+    place_durably(file, dest, |dest| {
+        match mode {
+            PublishMode::Replace => rename_retrying(&guard.path, dest)?,
+            PublishMode::NoClobber => {
+                fs::hard_link(&guard.path, dest)?;
+                // The destination is already published, so a leftover temporary name is not an error.
+                let _ = fs::remove_file(&guard.path);
+            },
         }
 
-        Ok(())
-    }
-}
-
-pub(crate) fn publish_replacing(file: File, guard: TempGuard, dest: &StdPath) -> io::Result<()> {
-    publish(file, guard, dest, rename_retrying)
-}
-
-pub(crate) fn publish_noclobber(file: File, guard: TempGuard, dest: &StdPath) -> io::Result<()> {
-    publish(file, guard, dest, |temp, dest| {
-        // A hard link fails with `AlreadyExists` instead of replacing.
-        fs::hard_link(temp, dest)?;
-        // The destination is already published, so a leftover temporary name is not an error.
-        let _ = fs::remove_file(temp);
-        Ok(())
-    })
-}
-
-fn publish(
-    file: File,
-    mut guard: TempGuard,
-    dest: &StdPath,
-    place: impl FnOnce(&StdPath, &StdPath) -> io::Result<()>,
-) -> io::Result<()> {
-    // Close before any early return so the guard's cleanup never races an open handle.
-    let synced = file.sync_all();
-    drop(file);
-    synced?;
-
-    place_durably(&guard.path, dest, |temp, dest| {
-        place(temp, dest)?;
         // Once published, the temporary name may be reused by another writer; never remove it again.
         guard.armed = false;
         Ok(())
@@ -118,9 +83,7 @@ pub(crate) fn persist(source: &StdPath, dest: &StdPath) -> io::Result<()> {
     #[cfg(not(windows))]
     let file = File::open(source)?;
 
-    file.sync_all()?;
-    drop(file);
-    place_durably(source, dest, rename_retrying)
+    place_durably(file, dest, |dest| rename_retrying(source, dest))
 }
 
 /// Removes the temporary file on errors and unwinding unless disarmed.
@@ -138,18 +101,18 @@ impl Drop for TempGuard {
     }
 }
 
-fn create_temp_sibling(path: &Path) -> io::Result<(Path, File)> {
+fn create_temp_sibling(dest: &Path) -> io::Result<(TempGuard, File)> {
     #[cfg(unix)]
     use std::os::unix::fs::OpenOptionsExt;
 
-    if path.file_name().is_none() {
+    if dest.file_name().is_none() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "atomic write path has no file name",
         ));
     }
 
-    let parent = parent_or_current_dir(path);
+    let parent = parent_or_current_dir(dest);
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |duration| duration.subsec_nanos());
@@ -162,9 +125,10 @@ fn create_temp_sibling(path: &Path) -> io::Result<(Path, File)> {
     for _ in 0..TEMP_FILE_ATTEMPTS {
         let counter = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
         // Keep the name short and independent of the destination to stay within name length limits.
-        let temp_path = Path::from(parent.join(format!(".pathkit-{:x}-{nanos:x}-{counter:x}.tmp", process::id())));
-        match options.open(&temp_path) {
-            Ok(file) => return Ok((temp_path, file)),
+        let name = format!(".pathkit-{:x}-{nanos:x}-{counter:x}.tmp", process::id());
+        let path = crate::path::join(parent, StdPath::new(&name));
+        match options.open(&path) {
+            Ok(file) => return Ok((TempGuard { path, armed: true }, file)),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {},
             Err(error) => return Err(error),
         }
@@ -178,28 +142,22 @@ fn create_temp_sibling(path: &Path) -> io::Result<(Path, File)> {
 
 fn parent_or_current_dir(path: &StdPath) -> &StdPath {
     path.parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
+        .filter(|parent| !parent.is_empty())
         .unwrap_or_else(|| StdPath::new("."))
 }
 
-fn place_durably(
-    source: &StdPath,
-    dest: &StdPath,
-    place: impl FnOnce(&StdPath, &StdPath) -> io::Result<()>,
-) -> io::Result<()> {
+fn place_durably(file: File, dest: &StdPath, place: impl FnOnce(&StdPath) -> io::Result<()>) -> io::Result<()> {
+    file.sync_all()?;
+    drop(file);
+
     // Open the directory first so a missing read permission fails before anything is replaced.
     #[cfg(unix)]
     let dest_dir = File::open(parent_or_current_dir(dest))?;
-    place(source, dest)?;
+    place(dest)?;
 
     #[cfg(unix)]
     dest_dir.sync_all()?;
     Ok(())
-}
-
-#[cfg(not(windows))]
-fn rename_retrying(source: &StdPath, dest: &StdPath) -> io::Result<()> {
-    fs::rename(source, dest)
 }
 
 /// Retries while another process (typically antivirus or the search indexer) briefly holds the

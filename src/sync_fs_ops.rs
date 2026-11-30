@@ -1,3 +1,8 @@
+#[cfg(unix)]
+use std::os::unix::fs::{
+    FileTypeExt,
+    PermissionsExt,
+};
 use std::{
     ffi::OsString,
     fs::{
@@ -26,7 +31,11 @@ use serde::{
 
 use crate::{
     Path,
-    atomic_write,
+    atomic_write::{
+        self,
+        PublishMode,
+        TempGuard,
+    },
 };
 
 /// Blocking filesystem operations for paths.
@@ -74,7 +83,8 @@ pub trait SyncFsOps {
 
     /// Removes everything inside the directory but keeps the directory itself, creating it (with
     /// parents) when missing. Child symlinks are removed without touching their targets; a symlink
-    /// at `self` is followed, so its target directory is emptied.
+    /// at `self` is followed, so its target directory is emptied. Keep the directory path stable
+    /// during iteration, as children are removed by path.
     fn empty_dir_sync(&self) -> io::Result<()>;
 
     fn try_exists_sync(&self) -> io::Result<bool>;
@@ -109,7 +119,8 @@ pub trait SyncFsOps {
 
     /// Syncs this regular file, renames it over `dest`, and on Unix syncs `dest`'s directory. The
     /// file keeps its own permissions. On Windows, transient replace failures are retried as in
-    /// [`Self::write_atomic_with_sync`].
+    /// [`Self::write_atomic_with_sync`]. Keep the source name bound to the same file until the
+    /// operation finishes, as syncing the file and renaming the source are separate steps.
     ///
     /// # Errors
     ///
@@ -174,10 +185,12 @@ pub trait SyncFsOps {
     /// to change its metadata in place (for example permissions or ACLs); it must not replace or
     /// write the file.
     ///
-    /// On Unix the result keeps the permission bits of an existing regular file at `self` (otherwise
-    /// `0600`), but not its owner; on Windows it inherits the directory ACL. `prepare` runs
+    /// On Unix the result keeps the permission bits of an existing regular file at `self`, but not
+    /// its owner. Otherwise creation requests `0600`, subject to the umask or default ACL.
+    /// On Windows it inherits the directory ACL. `prepare` runs
     /// afterwards and can override either. A symlink at `self` is replaced by a regular file rather
-    /// than followed. On failure, removing the temporary file is attempted but not guaranteed. On
+    /// than followed. A writer able to replace the temporary directory entry can change which file
+    /// is published. On failure, removing the temporary file is attempted but not guaranteed. On
     /// Windows, a replace that fails because another process briefly holds a file open is retried
     /// for about one second.
     ///
@@ -200,7 +213,15 @@ pub trait SyncFsOps {
 
 impl SyncFsOps for Path {
     fn atomic_writer_sync(&self) -> io::Result<AtomicWriter> {
-        let (file, temp, inherited) = atomic_write::stage(self)?;
+        let (temp, file, permissions) = atomic_write::stage(self)?;
+        let inherited = match permissions {
+            Some(inherited) => Some(InheritedMode {
+                created: file.metadata()?.permissions(),
+                inherited,
+            }),
+            None => None,
+        };
+
         Ok(AtomicWriter {
             file,
             dest: self.clone(),
@@ -215,8 +236,6 @@ impl SyncFsOps for Path {
 
     #[cfg(unix)]
     fn chmod_sync(&self, mode: u32) -> io::Result<()> {
-        use std::os::unix::fs::PermissionsExt;
-
         fs::set_permissions(self, Permissions::from_mode(mode))
     }
 
@@ -280,15 +299,11 @@ impl SyncFsOps for Path {
 
     #[cfg(unix)]
     fn is_block_device_sync(&self) -> io::Result<bool> {
-        use std::os::unix::fs::FileTypeExt;
-
         Ok(self.metadata_sync()?.file_type().is_block_device())
     }
 
     #[cfg(unix)]
     fn is_char_device_sync(&self) -> io::Result<bool> {
-        use std::os::unix::fs::FileTypeExt;
-
         Ok(self.metadata_sync()?.file_type().is_char_device())
     }
 
@@ -298,8 +313,6 @@ impl SyncFsOps for Path {
 
     #[cfg(unix)]
     fn is_fifo_sync(&self) -> io::Result<bool> {
-        use std::os::unix::fs::FileTypeExt;
-
         Ok(self.metadata_sync()?.file_type().is_fifo())
     }
 
@@ -309,8 +322,6 @@ impl SyncFsOps for Path {
 
     #[cfg(unix)]
     fn is_socket_sync(&self) -> io::Result<bool> {
-        use std::os::unix::fs::FileTypeExt;
-
         Ok(self.metadata_sync()?.file_type().is_socket())
     }
 
@@ -340,18 +351,18 @@ impl SyncFsOps for Path {
     }
 
     fn read_dir_entries_sync(&self) -> io::Result<Vec<PathEntry>> {
-        fs::read_dir(self)?.map(|entry| entry.map(PathEntry)).collect()
+        self.read_dir_sync()?.collect()
     }
 
     fn read_dir_names_lossy_sync(&self) -> io::Result<Vec<String>> {
-        fs::read_dir(self)?
-            .map(|entry| entry.map(|entry| entry.file_name().to_string_lossy().into_owned()))
+        self.read_dir_sync()?
+            .map(|entry| entry.map(|entry| name_lossy(entry.file_name())))
             .collect()
     }
 
     fn read_dir_paths_sync(&self) -> io::Result<Vec<Path>> {
-        fs::read_dir(self)?
-            .map(|entry| entry.map(|entry| Self::from(entry.path())))
+        self.read_dir_sync()?
+            .map(|entry| entry.map(|entry| entry.path()))
             .collect()
     }
 
@@ -443,15 +454,15 @@ impl SyncFsOps for Path {
         contents: impl AsRef<[u8]>,
         prepare: impl FnOnce(&Path) -> io::Result<()>,
     ) -> io::Result<()> {
-        let mut writer = self.atomic_writer_sync()?;
+        let (temp, mut file, inherited) = atomic_write::stage(self)?;
         // Apply the inherited mode first so `prepare` can still override it.
-        if let Some(mode) = writer.inherited.take() {
-            mode.apply(&writer.file)?;
+        if let Some(mode) = inherited {
+            file.set_permissions(mode)?;
         }
 
-        prepare(writer.path())?;
-        writer.write_all(contents.as_ref())?;
-        writer.commit()
+        prepare(&temp.path)?;
+        file.write_all(contents.as_ref())?;
+        atomic_write::publish(file, temp, self, PublishMode::Replace)
     }
 
     fn write_json_pretty_atomic_sync<T: Serialize + ?Sized>(&self, data: &T) -> serde_json::Result<()> {
@@ -509,10 +520,17 @@ impl PathEntry {
 /// file; readers only ever see the old contents or the complete new ones.
 #[derive(Debug)]
 pub struct AtomicWriter {
+    // Close the file before the temporary path is removed by the guard.
     file: File,
     dest: Path,
-    temp: atomic_write::TempGuard,
-    inherited: Option<atomic_write::InheritedMode>,
+    temp: TempGuard,
+    inherited: Option<InheritedMode>,
+}
+
+#[derive(Debug)]
+struct InheritedMode {
+    created: Permissions,
+    inherited: Permissions,
 }
 
 impl AtomicWriter {
@@ -538,7 +556,7 @@ impl AtomicWriter {
     /// The destination is unchanged when syncing the file or renaming fails. A failure to sync the
     /// parent directory is reported after the destination was already replaced.
     pub fn commit(self) -> io::Result<()> {
-        self.finish(atomic_write::publish_replacing)
+        self.finish(PublishMode::Replace)
     }
 
     /// Like [`Self::commit`], but never replaces an existing destination. Publishes through a hard
@@ -548,26 +566,17 @@ impl AtomicWriter {
     ///
     /// Fails with [`io::ErrorKind::AlreadyExists`] when the destination exists.
     pub fn commit_noclobber(self) -> io::Result<()> {
-        self.finish(atomic_write::publish_noclobber)
+        self.finish(PublishMode::NoClobber)
     }
 
-    fn finish(self, publish: fn(File, atomic_write::TempGuard, &StdPath) -> io::Result<()>) -> io::Result<()> {
-        let Self {
-            file,
-            dest,
-            temp,
-            inherited,
-        } = self;
-
-        if let Some(mode) = inherited
-            && let Err(error) = mode.apply(&file)
+    fn finish(self, publish_mode: PublishMode) -> io::Result<()> {
+        if let Some(mode) = self.inherited
+            && self.file.metadata()?.permissions() == mode.created
         {
-            // Close before the guard removes the temporary file.
-            drop(file);
-            return Err(error);
+            self.file.set_permissions(mode.inherited)?;
         }
 
-        publish(file, temp, &dest)
+        atomic_write::publish(self.file, self.temp, &self.dest, publish_mode)
     }
 }
 
@@ -590,6 +599,19 @@ impl Iterator for ReadDir {
     fn next(&mut self) -> Option<Self::Item> {
         self.0.next().map(|entry| entry.map(PathEntry))
     }
+}
+
+#[cfg(unix)]
+pub(crate) fn name_lossy(name: OsString) -> String {
+    use std::os::unix::ffi::OsStringExt;
+
+    String::from_utf8(name.into_vec()).unwrap_or_else(std::string::FromUtf8Error::into_utf8_lossy)
+}
+
+#[cfg(not(unix))]
+pub(crate) fn name_lossy(name: OsString) -> String {
+    name.into_string()
+        .unwrap_or_else(|name| name.to_string_lossy().into_owned())
 }
 
 pub(crate) fn none_if_not_found<T>(result: io::Result<T>) -> io::Result<Option<T>> {

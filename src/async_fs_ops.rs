@@ -1,3 +1,8 @@
+#[cfg(unix)]
+use std::os::unix::fs::{
+    FileTypeExt,
+    PermissionsExt,
+};
 use std::{
     ffi::OsString,
     fs::{
@@ -5,6 +10,7 @@ use std::{
         Metadata,
         Permissions,
     },
+    future::poll_fn,
     io,
     path::Path as StdPath,
     task::{
@@ -30,6 +36,7 @@ use crate::{
     atomic_write,
     sync_fs_ops::{
         SyncFsOps,
+        name_lossy,
         none_if_not_found,
     },
 };
@@ -175,15 +182,12 @@ impl AsyncFsOps for Path {
 
     #[cfg(unix)]
     async fn chmod(&self, mode: u32) -> io::Result<()> {
-        use std::os::unix::fs::PermissionsExt;
-
         fs::set_permissions(self, Permissions::from_mode(mode)).await
     }
 
     #[cfg(unix)]
     async fn chown(&self, uid: Option<u32>, gid: Option<u32>) -> io::Result<()> {
-        let path = self.clone();
-        tokio::task::spawn_blocking(move || path.chown_sync(uid, gid)).await?
+        run_blocking(self, move |path| path.chown_sync(uid, gid)).await
     }
 
     async fn copy_file(&self, dest: impl AsRef<StdPath> + Send) -> io::Result<u64> {
@@ -206,8 +210,7 @@ impl AsyncFsOps for Path {
     }
 
     async fn empty_dir(&self) -> io::Result<()> {
-        let path = self.clone();
-        tokio::task::spawn_blocking(move || path.empty_dir_sync()).await?
+        run_blocking(self, SyncFsOps::empty_dir_sync).await
     }
 
     async fn try_exists(&self) -> io::Result<bool> {
@@ -220,46 +223,38 @@ impl AsyncFsOps for Path {
 
     #[cfg(unix)]
     async fn is_block_device(&self) -> io::Result<bool> {
-        use std::os::unix::fs::FileTypeExt;
-
-        Ok(self.metadata().await?.file_type().is_block_device())
+        Ok(fs::metadata(self).await?.file_type().is_block_device())
     }
 
     #[cfg(unix)]
     async fn is_char_device(&self) -> io::Result<bool> {
-        use std::os::unix::fs::FileTypeExt;
-
-        Ok(self.metadata().await?.file_type().is_char_device())
+        Ok(fs::metadata(self).await?.file_type().is_char_device())
     }
 
     async fn is_dir(&self) -> io::Result<bool> {
-        Ok(self.metadata().await?.is_dir())
+        Ok(fs::metadata(self).await?.is_dir())
     }
 
     #[cfg(unix)]
     async fn is_fifo(&self) -> io::Result<bool> {
-        use std::os::unix::fs::FileTypeExt;
-
-        Ok(self.metadata().await?.file_type().is_fifo())
+        Ok(fs::metadata(self).await?.file_type().is_fifo())
     }
 
     async fn is_file(&self) -> io::Result<bool> {
-        Ok(self.metadata().await?.is_file())
+        Ok(fs::metadata(self).await?.is_file())
     }
 
     #[cfg(unix)]
     async fn is_socket(&self) -> io::Result<bool> {
-        use std::os::unix::fs::FileTypeExt;
-
-        Ok(self.metadata().await?.file_type().is_socket())
+        Ok(fs::metadata(self).await?.file_type().is_socket())
     }
 
     async fn is_symlink(&self) -> io::Result<bool> {
-        Ok(self.symlink_metadata().await?.file_type().is_symlink())
+        Ok(fs::symlink_metadata(self).await?.file_type().is_symlink())
     }
 
     async fn metadata_if_exists(&self) -> io::Result<Option<Metadata>> {
-        none_if_not_found(self.metadata().await)
+        none_if_not_found(fs::metadata(self).await)
     }
 
     async fn metadata(&self) -> io::Result<Metadata> {
@@ -275,17 +270,16 @@ impl AsyncFsOps for Path {
     }
 
     async fn persist_to(&self, dest: impl AsRef<StdPath> + Send) -> io::Result<Path> {
-        let source = self.clone();
         let dest = Self::new(dest);
-        tokio::task::spawn_blocking(move || {
-            atomic_write::persist(&source, &dest)?;
+        run_blocking(self, move |source| {
+            atomic_write::persist(source, &dest)?;
             Ok(dest)
         })
-        .await?
+        .await
     }
 
     async fn read_dir_if_exists(&self) -> io::Result<Option<AsyncReadDir>> {
-        none_if_not_found(self.read_dir().await)
+        none_if_not_found(fs::read_dir(self).await.map(AsyncReadDir))
     }
 
     async fn read_dir(&self) -> io::Result<AsyncReadDir> {
@@ -293,41 +287,23 @@ impl AsyncFsOps for Path {
     }
 
     async fn read_dir_entries(&self) -> io::Result<Vec<AsyncPathEntry>> {
-        let mut entries = Vec::new();
-        let mut read_dir = fs::read_dir(self).await?;
-        while let Some(entry) = read_dir.next_entry().await? {
-            entries.push(AsyncPathEntry(entry));
-        }
-
-        Ok(entries)
+        collect_dir(self, AsyncPathEntry).await
     }
 
     async fn read_dir_names_lossy(&self) -> io::Result<Vec<String>> {
-        let mut names = Vec::new();
-        let mut read_dir = fs::read_dir(self).await?;
-        while let Some(entry) = read_dir.next_entry().await? {
-            names.push(entry.file_name().to_string_lossy().into_owned());
-        }
-
-        Ok(names)
+        collect_dir(self, |entry| name_lossy(entry.file_name())).await
     }
 
     async fn read_dir_paths(&self) -> io::Result<Vec<Path>> {
-        let mut paths = Vec::new();
-        let mut read_dir = fs::read_dir(self).await?;
-        while let Some(entry) = read_dir.next_entry().await? {
-            paths.push(Self::from(entry.path()));
-        }
-
-        Ok(paths)
+        collect_dir(self, |entry| Self::from(entry.path())).await
     }
 
     async fn read_if_exists(&self) -> io::Result<Option<Vec<u8>>> {
-        none_if_not_found(self.read().await)
+        none_if_not_found(fs::read(self).await)
     }
 
     async fn read_json<T: DeserializeOwned>(&self) -> serde_json::Result<T> {
-        serde_json::from_slice(&self.read().await.map_err(serde_json::Error::io)?)
+        serde_json::from_slice(&fs::read(self).await.map_err(serde_json::Error::io)?)
     }
 
     async fn read_link(&self) -> io::Result<Path> {
@@ -339,7 +315,7 @@ impl AsyncFsOps for Path {
     }
 
     async fn read_to_string_if_exists(&self) -> io::Result<Option<String>> {
-        none_if_not_found(self.read_to_string().await)
+        none_if_not_found(fs::read_to_string(self).await)
     }
 
     async fn read_to_string(&self) -> io::Result<String> {
@@ -355,7 +331,7 @@ impl AsyncFsOps for Path {
     }
 
     async fn remove_file_if_exists(&self) -> io::Result<bool> {
-        Ok(none_if_not_found(self.remove_file().await)?.is_some())
+        Ok(none_if_not_found(fs::remove_file(self).await)?.is_some())
     }
 
     async fn remove_file(&self) -> io::Result<()> {
@@ -377,7 +353,7 @@ impl AsyncFsOps for Path {
     }
 
     async fn symlink_metadata_if_exists(&self) -> io::Result<Option<Metadata>> {
-        none_if_not_found(self.symlink_metadata().await)
+        none_if_not_found(fs::symlink_metadata(self).await)
     }
 
     async fn symlink_metadata(&self) -> io::Result<Metadata> {
@@ -385,12 +361,11 @@ impl AsyncFsOps for Path {
     }
 
     async fn touch(&self) -> io::Result<()> {
-        let path = self.clone();
-        tokio::task::spawn_blocking(move || path.touch_sync()).await?
+        run_blocking(self, SyncFsOps::touch_sync).await
     }
 
     async fn write_atomic(&self, contents: impl AsRef<[u8]> + Send) -> io::Result<()> {
-        self.write_atomic_with(contents, |_| Ok(())).await
+        write_atomic_owned(self, contents.as_ref().to_vec(), |_| Ok(())).await
     }
 
     async fn write_atomic_with(
@@ -408,7 +383,7 @@ impl AsyncFsOps for Path {
     }
 
     async fn write_json_pretty<T: Serialize + Sync + ?Sized>(&self, data: &T) -> serde_json::Result<()> {
-        self.write(serde_json::to_vec_pretty(data)?)
+        fs::write(self, serde_json::to_vec_pretty(data)?)
             .await
             .map_err(serde_json::Error::io)
     }
@@ -416,6 +391,16 @@ impl AsyncFsOps for Path {
     async fn write(&self, contents: impl AsRef<[u8]> + Send) -> io::Result<()> {
         fs::write(self, contents).await
     }
+}
+
+async fn collect_dir<T>(path: &Path, map_entry: impl Fn(DirEntry) -> T) -> io::Result<Vec<T>> {
+    let mut entries = Vec::new();
+    let mut read_dir = fs::read_dir(path).await?;
+    while let Some(entry) = read_dir.next_entry().await? {
+        entries.push(map_entry(entry));
+    }
+
+    Ok(entries)
 }
 
 /// Metadata and file-type queries do not follow symlinks and may run on Tokio's blocking pool. On
@@ -455,8 +440,15 @@ async fn write_atomic_owned(
     contents: Vec<u8>,
     prepare: impl FnOnce(&Path) -> io::Result<()> + Send + 'static,
 ) -> io::Result<()> {
+    run_blocking(path, move |path| path.write_atomic_with_sync(contents, prepare)).await
+}
+
+async fn run_blocking<T: Send + 'static>(
+    path: &Path,
+    operation: impl FnOnce(&Path) -> io::Result<T> + Send + 'static,
+) -> io::Result<T> {
     let path = path.clone();
-    tokio::task::spawn_blocking(move || path.write_atomic_with_sync(contents, prepare)).await?
+    tokio::task::spawn_blocking(move || operation(&path)).await?
 }
 
 #[derive(Debug)]
@@ -465,7 +457,7 @@ pub struct AsyncReadDir(fs::ReadDir);
 impl AsyncReadDir {
     /// Cancel safe, like [`tokio::fs::ReadDir::next_entry`].
     pub async fn next_entry(&mut self) -> io::Result<Option<AsyncPathEntry>> {
-        Ok(self.0.next_entry().await?.map(AsyncPathEntry))
+        poll_fn(|cx| self.poll_next_entry(cx)).await
     }
 
     pub fn poll_next_entry(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<Option<AsyncPathEntry>>> {
