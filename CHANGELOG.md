@@ -1,5 +1,22 @@
 # Changelog
 
+## v4.0.5
+
+[compare changes](https://github.com/kiki-kanri/rs-pathkit/compare/v4.0.4...v4.0.5)
+
+### 🩹 Fixes
+
+- **scripts:** Disable Cargo colors in checks and correct the updater user agent ([4c4dd74](https://github.com/kiki-kanri/rs-pathkit/commit/4c4dd74))
+
+### 🏡 Chore
+
+- **cargo:** Configure one-hour publish age ([a862ef6](https://github.com/kiki-kanri/rs-pathkit/commit/a862ef6))
+- Upgrade deps ([3e5543d](https://github.com/kiki-kanri/rs-pathkit/commit/3e5543d))
+
+### ❤️ Contributors
+
+- Kiki-kanri
+
 ## v4.0.4
 
 [compare changes](https://github.com/kiki-kanri/rs-pathkit/compare/v4.0.3...v4.0.4)
