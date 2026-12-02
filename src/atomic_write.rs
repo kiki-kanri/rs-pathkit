@@ -6,7 +6,10 @@ use std::{
         File,
         OpenOptions,
     },
-    io,
+    io::{
+        self,
+        Write,
+    },
     path::Path as StdPath,
     process,
     sync::atomic::{
@@ -123,8 +126,14 @@ fn create_temp_sibling(dest: &Path) -> io::Result<(TempGuard, File)> {
     for _ in 0..TEMP_FILE_ATTEMPTS {
         let counter = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
         // Keep the name short and independent of the destination to stay within name length limits.
-        let name = format!(".pathkit-{:x}-{nanos:x}-{counter:x}.tmp", process::id());
-        let path = crate::path::join(parent, StdPath::new(&name));
+        let mut buffer = [0; b".pathkit-ffffffff-ffffffff-ffffffffffffffff.tmp".len()];
+        let mut remaining = &mut buffer[..];
+        write!(remaining, ".pathkit-{:x}-{nanos:x}-{counter:x}.tmp", process::id())
+            .expect("buffer fits two u32s and a u64 in hexadecimal");
+
+        let unused = remaining.len();
+        let name = str::from_utf8(&buffer[..buffer.len() - unused]).expect("hexadecimal name is ASCII");
+        let path = crate::path::join(parent, StdPath::new(name));
         match options.open(&path) {
             Ok(file) => return Ok((TempGuard { path, armed: true }, file)),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {},
