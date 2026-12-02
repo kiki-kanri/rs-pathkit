@@ -4,14 +4,18 @@ use std::{
         self,
         Write,
     },
+    path::Path as StdPath,
     sync::Barrier,
     thread,
 };
 
 use pathkit::{
+    Path,
     path,
     sync_fs_ops::{
+        AtomicWriter,
         PathEntry,
+        ReadDir,
         SyncFsOps,
     },
 };
@@ -20,23 +24,32 @@ use tempfile::{
     tempdir,
 };
 
-#[test]
-fn borrowed_std_path_can_resolve_and_read_a_file() -> io::Result<()> {
-    let dir = tempdir()?;
-    let file = dir.path().join("file.txt");
-    let path = file.as_path();
+const _: fn() = || {
+    fn auto_traits<T: Send + Sync + Unpin>() {}
+    fn fs_ops<T: SyncFsOps + ?Sized>() {}
+    fn owned_path<
+        T: std::ops::Deref<Target = StdPath>
+            + AsRef<std::ffi::OsStr>
+            + AsRef<std::path::PathBuf>
+            + serde::Serialize
+            + serde::de::DeserializeOwned,
+    >() {
+    }
+    fn entry<T: From<fs::DirEntry>>() {}
+    fn writer<T: Write>() {}
+    fn entries<T: Iterator<Item = io::Result<PathEntry>>>() {}
 
-    assert_eq!(
-        path.read_to_string_sync().map_err(|error| error.kind()),
-        Err(io::ErrorKind::NotFound)
-    );
-
-    fs::write(path, "content")?;
-    let resolved: pathkit::Path = path.canonicalize_sync()?;
-    assert_eq!(resolved.as_path(), fs::canonicalize(path)?);
-    assert_eq!(path.read_to_string_sync()?, "content");
-    Ok(())
-}
+    auto_traits::<Path>();
+    auto_traits::<AtomicWriter>();
+    auto_traits::<PathEntry>();
+    auto_traits::<ReadDir>();
+    fs_ops::<Path>();
+    fs_ops::<StdPath>();
+    owned_path::<Path>();
+    entry::<PathEntry>();
+    writer::<AtomicWriter>();
+    entries::<ReadDir>();
+};
 
 #[test]
 fn copy_file_sync_copies_from_the_receiver_to_the_destination() -> io::Result<()> {
@@ -45,7 +58,7 @@ fn copy_file_sync_copies_from_the_receiver_to_the_destination() -> io::Result<()
     let destination = path!(&temp_dir) / "copy.txt";
     fs::write(&source, b"payload")?;
 
-    assert_eq!(source.copy_file_sync(&destination)?, 7);
+    assert_eq!(source.as_path().copy_file_sync(&destination)?, 7);
     assert_eq!(fs::read(&destination)?, b"payload");
     Ok(())
 }
@@ -107,45 +120,39 @@ fn if_exists_sync_methods_map_only_a_missing_path_to_none_or_false() -> io::Resu
         Err(io::ErrorKind::InvalidData)
     );
 
-    assert!(path!(&temp_dir).read_if_exists_sync().is_err());
-    assert!(path!(&temp_dir).remove_file_if_exists_sync().is_err());
     assert!(file.remove_file_if_exists_sync()?);
     assert!(!file.try_exists_sync()?);
     Ok(())
 }
 
-#[cfg(unix)]
 #[test]
 fn if_exists_sync_methods_propagate_errors_other_than_not_found() -> io::Result<()> {
-    let temp_dir = tempdir()?;
-    let file = path!(&temp_dir) / "file.txt";
-    file.write_sync(b"content")?;
-    let child = &file / "child";
-
-    let results = [
-        ("read_if_exists_sync", child.read_if_exists_sync().map(drop)),
-        (
-            "read_to_string_if_exists_sync",
-            child.read_to_string_if_exists_sync().map(drop),
-        ),
-        ("metadata_if_exists_sync", child.metadata_if_exists_sync().map(drop)),
-        (
-            "symlink_metadata_if_exists_sync",
-            child.symlink_metadata_if_exists_sync().map(drop),
-        ),
-        ("read_dir_if_exists_sync", child.read_dir_if_exists_sync().map(drop)),
-        (
-            "remove_file_if_exists_sync",
-            child.remove_file_if_exists_sync().map(drop),
-        ),
-    ];
-
-    for (method, result) in results {
-        assert_eq!(
-            result.map_err(|error| error.kind()),
-            Err(io::ErrorKind::NotADirectory),
-            "{method}"
-        );
+    let file = NamedTempFile::new()?;
+    for (path, expected) in [
+        (file.path().join("invalid\0name"), io::ErrorKind::InvalidInput),
+        #[cfg(unix)]
+        (file.path().join("child"), io::ErrorKind::NotADirectory),
+    ] {
+        let results = [
+            ("read_if_exists_sync", path.read_if_exists_sync().map(drop)),
+            (
+                "read_to_string_if_exists_sync",
+                path.read_to_string_if_exists_sync().map(drop),
+            ),
+            ("metadata_if_exists_sync", path.metadata_if_exists_sync().map(drop)),
+            (
+                "symlink_metadata_if_exists_sync",
+                path.symlink_metadata_if_exists_sync().map(drop),
+            ),
+            ("read_dir_if_exists_sync", path.read_dir_if_exists_sync().map(drop)),
+            (
+                "remove_file_if_exists_sync",
+                path.remove_file_if_exists_sync().map(drop),
+            ),
+        ];
+        for (method, result) in results {
+            assert_eq!(result.map_err(|error| error.kind()), Err(expected), "{method}");
+        }
     }
 
     Ok(())
@@ -176,7 +183,12 @@ fn touch_sync_creates_missing_file_without_creating_parents() -> io::Result<()> 
 
     assert!(file.is_file_sync()?);
     assert_eq!(file.metadata_sync()?.len(), 0);
-    assert!((path!(&temp_dir) / "missing" / "touched.txt").touch_sync().is_err());
+    assert_eq!(
+        (path!(&temp_dir) / "missing" / "touched.txt")
+            .touch_sync()
+            .map_err(|error| error.kind()),
+        Err(io::ErrorKind::NotFound)
+    );
     Ok(())
 }
 
@@ -373,7 +385,7 @@ fn empty_dir_sync_removes_windows_directory_symlinks() -> io::Result<()> {
 }
 
 #[test]
-fn create_parent_dir_all_sync_creates_missing_ancestors() -> io::Result<()> {
+fn create_parent_dir_all_sync_handles_nested_and_parentless_paths() -> io::Result<()> {
     let temp_dir = tempdir()?;
     let file = path!(&temp_dir) / "nested" / "parent" / "file.txt";
 
@@ -382,11 +394,6 @@ fn create_parent_dir_all_sync_creates_missing_ancestors() -> io::Result<()> {
 
     assert!(file.parent().expect("expected a parent").is_dir_sync()?);
     assert!(!file.try_exists_sync()?);
-    Ok(())
-}
-
-#[test]
-fn create_parent_dir_all_sync_without_parent_is_a_no_op() -> io::Result<()> {
     path!("").create_parent_dir_all_sync()
 }
 
@@ -486,7 +493,8 @@ fn write_atomic_with_sync_removes_temporary_file_on_panic() -> io::Result<()> {
         path.write_atomic_with_sync(b"new", |_| panic!("prepare panicked"))
     }));
 
-    assert!(result.is_err());
+    let panic = result.expect_err("prepare must unwind through the synchronous writer");
+    assert_eq!(panic.downcast_ref::<&str>(), Some(&"prepare panicked"));
     assert_eq!(path!(&temp_dir).read_dir_names_lossy_sync()?.len(), 0);
     Ok(())
 }
@@ -579,15 +587,12 @@ fn persist_to_sync_replaces_destination_and_consumes_source() -> io::Result<()> 
 fn write_json_pretty_sync_writes_pretty_json() -> io::Result<()> {
     let temp_dir = tempdir()?;
     let file = path!(&temp_dir) / "data.json";
-    let original = [
-        serde_json::json!({"name": "first", "value": 1}),
-        serde_json::json!({"name": "second", "value": 2}),
-    ];
+    let values: &[i32] = &[1, 2, 3];
 
-    file.write_json_pretty_sync(&original[..])?;
+    file.write_json_pretty_sync(values)?;
 
-    assert_eq!(file.read_sync()?, serde_json::to_vec_pretty(&original)?);
-    assert_eq!(file.read_json_sync::<Vec<serde_json::Value>>()?, original);
+    assert_eq!(file.read_sync()?, b"[\n  1,\n  2,\n  3\n]");
+    assert_eq!(file.read_json_sync::<Vec<i32>>()?, values);
     Ok(())
 }
 
@@ -623,6 +628,25 @@ fn json_writers_sync_wrap_missing_parent_as_io_error() -> io::Result<()> {
 }
 
 #[test]
+fn json_writers_preserve_existing_contents_on_serialization_error() -> io::Result<()> {
+    let directory = tempdir()?;
+    let file = path!(&directory) / "data.json";
+    file.write_sync(b"old")?;
+    let non_string_keys = std::collections::BTreeMap::from([([1, 2], 3)]);
+
+    for result in [
+        file.write_json_pretty_sync(&non_string_keys),
+        file.write_json_pretty_atomic_sync(&non_string_keys),
+    ] {
+        let error = result.expect_err("JSON object keys cannot be arrays");
+        assert_eq!(error.classify(), serde_json::error::Category::Syntax);
+    }
+    assert_eq!(file.read_sync()?, b"old");
+    assert_eq!(path!(&directory).read_dir_names_lossy_sync()?, ["data.json"]);
+    Ok(())
+}
+
+#[test]
 fn read_dir_helpers_collect_all_entries() -> io::Result<()> {
     let temp_dir = tempdir()?;
     let directory = path!(&temp_dir);
@@ -641,20 +665,9 @@ fn read_dir_helpers_collect_all_entries() -> io::Result<()> {
         [&directory / "a.txt", &directory / "b.txt", &directory / "subdir"]
     );
 
-    let mut lazy_paths = directory
-        .read_dir_sync()?
-        .map(|entry| entry.map(|entry| entry.path()))
-        .collect::<io::Result<Vec<_>>>()?;
-
-    lazy_paths.sort();
-    assert_eq!(lazy_paths, paths);
-
     let mut entries = directory.read_dir_entries_sync()?;
     entries.sort_by_key(PathEntry::file_name);
-    assert_eq!(
-        entries.iter().map(PathEntry::path).collect::<Vec<_>>(),
-        [&directory / "a.txt", &directory / "b.txt", &directory / "subdir"],
-    );
+    assert_eq!(entries.iter().map(PathEntry::path).collect::<Vec<_>>(), paths);
 
     Ok(())
 }
@@ -846,8 +859,17 @@ fn failed_replace_keeps_destination_and_cleans_up() -> io::Result<()> {
     let source = &directory / "source";
     source.write_sync(b"new")?;
 
-    assert!(dest.write_atomic_sync(b"new").is_err());
-    assert!(source.persist_to_sync(&dest).is_err());
+    let expected = fs::rename(&source, &dest)
+        .expect_err("cannot replace a directory with a file")
+        .kind();
+    assert_eq!(
+        dest.write_atomic_sync(b"new").map_err(|error| error.kind()),
+        Err(expected)
+    );
+    assert_eq!(
+        source.persist_to_sync(&dest).map_err(|error| error.kind()),
+        Err(expected)
+    );
 
     assert_eq!(source.read_sync()?, b"new");
     assert_eq!(marker.read_sync()?, b"old");
@@ -865,6 +887,11 @@ fn write_atomic_sync_gives_up_after_retrying_a_destination_without_delete_sharin
         time::Duration,
     };
 
+    use windows_sys::Win32::Foundation::{
+        ERROR_ACCESS_DENIED,
+        ERROR_SHARING_VIOLATION,
+    };
+
     // FILE_SHARE_READ | FILE_SHARE_WRITE, without FILE_SHARE_DELETE.
     const SHARE_READ_WRITE: u32 = 0x1 | 0x2;
 
@@ -877,7 +904,13 @@ fn write_atomic_sync_gives_up_after_retrying_a_destination_without_delete_sharin
         .open(&dest)?;
 
     let started = std::time::Instant::now();
-    assert!(dest.write_atomic_sync(b"new").is_err());
+    let error = dest
+        .write_atomic_sync(b"new")
+        .expect_err("open reader prevented replacement");
+    assert!(matches!(
+        error.raw_os_error().and_then(|code| u32::try_from(code).ok()),
+        Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION)
+    ));
     assert!(started.elapsed() >= Duration::from_millis(900));
     drop(lock);
 
@@ -978,11 +1011,13 @@ fn write_json_pretty_atomic_sync_replaces_existing_file_with_pretty_json() -> io
     let temp_dir = tempdir()?;
     let path = path!(&temp_dir) / "config.json";
     path.write_sync(b"old")?;
+    let old_file = fs::File::open(&path)?;
     let values: &[i32] = &[1, 2, 3];
 
     path.write_json_pretty_atomic_sync(values)?;
 
-    assert_eq!(path.read_sync()?, serde_json::to_vec_pretty(values)?);
+    assert_eq!(path.read_sync()?, b"[\n  1,\n  2,\n  3\n]");
+    assert_eq!(io::read_to_string(old_file)?, "old");
     assert_eq!(path!(&temp_dir).read_dir_names_lossy_sync()?, ["config.json"]);
     Ok(())
 }

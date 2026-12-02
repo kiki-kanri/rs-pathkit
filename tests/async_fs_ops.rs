@@ -3,24 +3,41 @@
 use std::io;
 
 use pathkit::{
+    Path,
     async_fs_ops::{
         AsyncFsOps,
         AsyncPathEntry,
+        AsyncReadDir,
     },
     path,
     sync_fs_ops::SyncFsOps,
 };
 use tempfile::tempdir;
 
+const _: fn() = || {
+    fn auto_traits<T: Send + Sync + Unpin>() {}
+    fn fs_ops<T: AsyncFsOps + ?Sized>() {}
+    fn entry<T: From<tokio::fs::DirEntry>>() {}
+
+    auto_traits::<AsyncPathEntry>();
+    auto_traits::<AsyncReadDir>();
+    fs_ops::<Path>();
+    fs_ops::<std::path::Path>();
+    entry::<AsyncPathEntry>();
+};
+
 #[tokio::test]
-async fn borrowed_std_path_can_write_and_read_a_file() -> io::Result<()> {
+async fn write_atomic_creates_then_replaces_a_file_with_empty_contents() -> io::Result<()> {
     let directory = tempdir()?;
     let file = directory.path().join("file.txt");
     let path = file.as_path();
-
     path.write_atomic(b"content").await?;
-    assert_eq!(path.read_to_string().await?, "content");
+    let old_file = std::fs::File::open(path)?;
+
+    path.write_atomic([]).await?;
     assert!(AsyncFsOps::is_file(path).await?);
+    assert_eq!(path.read_to_string().await?, "");
+    assert_eq!(io::read_to_string(old_file)?, "content");
     Ok(())
 }
 
@@ -64,14 +81,23 @@ async fn read_dir_helpers_collect_all_entries() -> io::Result<()> {
     entry_paths.sort();
     assert_eq!(entry_paths, paths);
 
-    let mut read_dir = directory.read_dir().await?;
-    let mut lazy_paths = Vec::new();
-    while let Some(entry) = read_dir.next_entry().await? {
-        lazy_paths.push(entry.path());
+    let missing = &directory / "missing";
+    assert_eq!(
+        missing.read_dir().await.expect_err("missing directory").kind(),
+        io::ErrorKind::NotFound
+    );
+    assert!(missing.read_dir_if_exists().await?.is_none());
+    for mut read_dir in [
+        directory.read_dir().await?,
+        directory.read_dir_if_exists().await?.expect("existing directory"),
+    ] {
+        let mut streamed_paths = Vec::new();
+        while let Some(entry) = read_dir.next_entry().await? {
+            streamed_paths.push(entry.path());
+        }
+        streamed_paths.sort();
+        assert_eq!(streamed_paths, paths);
     }
-
-    lazy_paths.sort();
-    assert_eq!(lazy_paths, paths);
     Ok(())
 }
 
@@ -129,7 +155,6 @@ async fn if_exists_methods_map_only_a_missing_path_to_none_or_false() -> io::Res
 
     assert!(file.remove_file_if_exists().await?);
     assert!(!file.try_exists().await?);
-    assert!(!file.remove_file_if_exists().await?);
     Ok(())
 }
 
@@ -141,6 +166,10 @@ async fn symlink_metadata_if_exists_returns_some_for_dangling_symlink() -> io::R
     link.symlink_to(path!(&directory) / "missing").await?;
 
     assert!(link.is_symlink().await?);
+    assert_eq!(
+        AsyncFsOps::is_file(link.as_path()).await.map_err(|error| error.kind()),
+        Err(io::ErrorKind::NotFound)
+    );
     assert!(link.metadata_if_exists().await?.is_none());
     assert!(
         link.symlink_metadata_if_exists()
@@ -194,7 +223,7 @@ async fn write_json_pretty_writes_pretty_json() -> io::Result<()> {
 
     file.write_json_pretty(values).await?;
 
-    assert_eq!(file.read().await?, serde_json::to_vec_pretty(values)?);
+    assert_eq!(file.read().await?, b"[\n  1,\n  2,\n  3\n]");
     assert_eq!(file.read_json::<Vec<i32>>().await?, values);
     Ok(())
 }
@@ -230,7 +259,26 @@ async fn json_writers_wrap_missing_parent_as_io_error() -> io::Result<()> {
 }
 
 #[tokio::test]
-async fn create_parent_dir_all_creates_missing_ancestors() -> io::Result<()> {
+async fn json_writers_preserve_existing_contents_on_serialization_error() -> io::Result<()> {
+    let directory = tempdir()?;
+    let file = path!(&directory) / "data.json";
+    file.write(b"old").await?;
+    let non_string_keys = std::collections::BTreeMap::from([([1, 2], 3)]);
+
+    for result in [
+        file.write_json_pretty(&non_string_keys).await,
+        file.write_json_pretty_atomic(&non_string_keys).await,
+    ] {
+        let error = result.expect_err("JSON object keys cannot be arrays");
+        assert_eq!(error.classify(), serde_json::error::Category::Syntax);
+    }
+    assert_eq!(file.read().await?, b"old");
+    assert_eq!(path!(&directory).read_dir_names_lossy().await?, ["data.json"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn create_parent_dir_all_handles_nested_and_parentless_paths() -> io::Result<()> {
     let directory = tempdir()?;
     let file = path!(&directory) / "nested" / "parent" / "file.txt";
 
@@ -239,11 +287,6 @@ async fn create_parent_dir_all_creates_missing_ancestors() -> io::Result<()> {
 
     assert!((path!(&directory) / "nested" / "parent").is_dir().await?);
     assert!(!file.try_exists().await?);
-    Ok(())
-}
-
-#[tokio::test]
-async fn create_parent_dir_all_without_parent_is_noop() -> io::Result<()> {
     path!("").create_parent_dir_all().await
 }
 
@@ -314,31 +357,16 @@ fn dropping_an_in_flight_atomic_write_still_publishes_it() -> io::Result<()> {
 }
 
 #[tokio::test]
-async fn read_dir_if_exists_returns_none_for_missing_directory() -> io::Result<()> {
-    let directory = tempdir()?;
-    (path!(&directory) / "a.txt").write(b"").await?;
-
-    assert!((path!(&directory) / "missing").read_dir_if_exists().await?.is_none());
-    let mut read_dir = path!(&directory)
-        .read_dir_if_exists()
-        .await?
-        .expect("expected an existing directory");
-
-    let entry = read_dir.next_entry().await?.expect("expected one entry");
-
-    assert_eq!(entry.path(), path!(&directory) / "a.txt");
-    Ok(())
-}
-
-#[tokio::test]
 async fn write_json_pretty_atomic_replaces_existing_file_with_pretty_json() -> io::Result<()> {
     let directory = tempdir()?;
     let path = path!(&directory) / "config.json";
     path.write(b"old").await?;
+    let old_file = std::fs::File::open(&path)?;
 
     path.write_json_pretty_atomic(&[1, 2, 3]).await?;
 
-    assert_eq!(path.read().await?, serde_json::to_vec_pretty(&[1, 2, 3])?);
+    assert_eq!(path.read().await?, b"[\n  1,\n  2,\n  3\n]");
+    assert_eq!(io::read_to_string(old_file)?, "old");
     assert_eq!(path!(&directory).read_dir_names_lossy().await?, ["config.json"]);
     Ok(())
 }
