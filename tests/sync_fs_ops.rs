@@ -30,6 +30,7 @@ fn borrowed_std_path_can_resolve_and_read_a_file() -> io::Result<()> {
         path.read_to_string_sync().map_err(|error| error.kind()),
         Err(io::ErrorKind::NotFound)
     );
+
     fs::write(path, "content")?;
     let resolved: pathkit::Path = path.canonicalize_sync()?;
     assert_eq!(resolved.as_path(), fs::canonicalize(path)?);

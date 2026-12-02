@@ -175,6 +175,7 @@ pub trait AsyncFsOps {
 trait AsyncPath: AsRef<StdPath> + Sync {}
 
 impl AsyncPath for Path {}
+
 impl AsyncPath for StdPath {}
 
 #[async_trait::async_trait]

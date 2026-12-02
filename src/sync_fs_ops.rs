@@ -199,6 +199,7 @@ pub trait SyncFsOps {
 trait SyncPath: AsRef<StdPath> {}
 
 impl SyncPath for Path {}
+
 impl SyncPath for StdPath {}
 
 impl<P: SyncPath + ?Sized> SyncFsOps for P {
