@@ -28,7 +28,7 @@ const TEMP_FILE_ATTEMPTS: u32 = 64;
 static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Keep the open file after the guard in bindings so early returns close it before cleanup.
-pub(crate) fn stage(dest: &Path) -> io::Result<(TempGuard, File, Option<fs::Permissions>)> {
+pub(crate) fn stage(dest: &StdPath) -> io::Result<(TempGuard, File, Option<fs::Permissions>)> {
     let (guard, file) = create_temp_sibling(dest)?;
 
     #[cfg(unix)]
@@ -102,7 +102,7 @@ impl Drop for TempGuard {
     }
 }
 
-fn create_temp_sibling(dest: &Path) -> io::Result<(TempGuard, File)> {
+fn create_temp_sibling(dest: &StdPath) -> io::Result<(TempGuard, File)> {
     #[cfg(unix)]
     use std::os::unix::fs::OpenOptionsExt;
 

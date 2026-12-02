@@ -38,6 +38,8 @@ use crate::{
     },
 };
 
+/// Synchronous filesystem operations for [`Path`] and [`std::path::Path`].
+///
 /// Direct filesystem wrappers use the corresponding [`std::fs`] functions. `copy_file_sync`
 /// calls [`fs::copy`], `try_exists_sync` calls [`fs::exists`], and `open*` use
 /// [`File::open`] and [`OpenOptions::open`].
@@ -193,9 +195,16 @@ pub trait SyncFsOps {
     fn write_sync(&self, contents: impl AsRef<[u8]>) -> io::Result<()>;
 }
 
-impl SyncFsOps for Path {
+// Keep downstream AsRef<StdPath> types free to implement SyncFsOps themselves.
+trait SyncPath: AsRef<StdPath> {}
+
+impl SyncPath for Path {}
+impl SyncPath for StdPath {}
+
+impl<P: SyncPath + ?Sized> SyncFsOps for P {
     fn atomic_writer_sync(&self) -> io::Result<AtomicWriter> {
-        let (temp, file, permissions) = atomic_write::stage(self)?;
+        let dest = self.as_ref();
+        let (temp, file, permissions) = atomic_write::stage(dest)?;
         let inherited = match permissions {
             Some(inherited) => Some(InheritedMode {
                 created: file.metadata()?.permissions(),
@@ -206,14 +215,14 @@ impl SyncFsOps for Path {
 
         Ok(AtomicWriter {
             file,
-            dest: self.clone(),
+            dest: Path::from(dest),
             temp,
             inherited,
         })
     }
 
     fn canonicalize_sync(&self) -> io::Result<Path> {
-        fs::canonicalize(self).map(Self::from)
+        fs::canonicalize(self).map(Path::from)
     }
 
     #[cfg(unix)]
@@ -239,7 +248,7 @@ impl SyncFsOps for Path {
     }
 
     fn create_parent_dir_all_sync(&self) -> io::Result<()> {
-        self.as_path().parent().map_or(Ok(()), fs::create_dir_all)
+        self.as_ref().parent().map_or(Ok(()), fs::create_dir_all)
     }
 
     fn empty_dir_sync(&self) -> io::Result<()> {
@@ -328,8 +337,8 @@ impl SyncFsOps for Path {
     }
 
     fn persist_to_sync(&self, dest: impl AsRef<StdPath>) -> io::Result<Path> {
-        atomic_write::persist(self, dest.as_ref())?;
-        Ok(Self::new(dest))
+        atomic_write::persist(self.as_ref(), dest.as_ref())?;
+        Ok(Path::new(dest))
     }
 
     fn read_dir_entries_sync(&self) -> io::Result<Vec<PathEntry>> {
@@ -365,7 +374,7 @@ impl SyncFsOps for Path {
     }
 
     fn read_link_sync(&self) -> io::Result<Path> {
-        fs::read_link(self).map(Self::from)
+        fs::read_link(self).map(Path::from)
     }
 
     fn read_sync(&self) -> io::Result<Vec<u8>> {
@@ -398,7 +407,7 @@ impl SyncFsOps for Path {
 
     fn rename_to_sync(&self, dest: impl AsRef<StdPath>) -> io::Result<Path> {
         fs::rename(self, &dest)?;
-        Ok(Self::new(dest))
+        Ok(Path::new(dest))
     }
 
     fn set_permissions_sync(&self, permissions: Permissions) -> io::Result<()> {
@@ -436,14 +445,15 @@ impl SyncFsOps for Path {
         contents: impl AsRef<[u8]>,
         prepare: impl FnOnce(&Path) -> io::Result<()>,
     ) -> io::Result<()> {
-        let (temp, mut file, inherited) = atomic_write::stage(self)?;
+        let dest = self.as_ref();
+        let (temp, mut file, inherited) = atomic_write::stage(dest)?;
         if let Some(mode) = inherited {
             file.set_permissions(mode)?;
         }
 
         prepare(&temp.path)?;
         file.write_all(contents.as_ref())?;
-        atomic_write::publish(file, temp, self, PublishMode::Replace)
+        atomic_write::publish(file, temp, dest, PublishMode::Replace)
     }
 
     fn write_json_pretty_atomic_sync<T: Serialize + ?Sized>(&self, data: &T) -> serde_json::Result<()> {

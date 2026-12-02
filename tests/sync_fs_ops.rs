@@ -21,6 +21,23 @@ use tempfile::{
 };
 
 #[test]
+fn borrowed_std_path_can_resolve_and_read_a_file() -> io::Result<()> {
+    let dir = tempdir()?;
+    let file = dir.path().join("file.txt");
+    let path = file.as_path();
+
+    assert_eq!(
+        path.read_to_string_sync().map_err(|error| error.kind()),
+        Err(io::ErrorKind::NotFound)
+    );
+    fs::write(path, "content")?;
+    let resolved: pathkit::Path = path.canonicalize_sync()?;
+    assert_eq!(resolved.as_path(), fs::canonicalize(path)?);
+    assert_eq!(path.read_to_string_sync()?, "content");
+    Ok(())
+}
+
+#[test]
 fn copy_file_sync_copies_from_the_receiver_to_the_destination() -> io::Result<()> {
     let temp_dir = tempdir()?;
     let source = path!(&temp_dir) / "source.txt";
