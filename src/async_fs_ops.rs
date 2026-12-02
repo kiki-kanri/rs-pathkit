@@ -48,8 +48,10 @@ use crate::{
 /// and reports panics as [`io::Error`]. `write_atomic*` copy `contents` before submitting the task.
 /// JSON serialization and deserialization run on the polling thread.
 ///
-/// With this trait in scope its methods take precedence over the synchronous
-/// [`std::path::Path`] methods reached through `Deref`. Call `as_path()` to reach the std methods.
+/// With this trait in scope, `path.metadata().await` calls the async method on [`Path`]
+/// and `path.as_path().metadata()` calls the synchronous method. On a borrowed
+/// [`std::path::Path`], `path.metadata()` is synchronous. Use `AsyncFsOps::metadata(path).await`
+/// to call the async method when the names overlap.
 ///
 /// # Panics
 ///
@@ -169,10 +171,16 @@ pub trait AsyncFsOps {
     async fn write(&self, contents: impl AsRef<[u8]> + Send) -> io::Result<()>;
 }
 
+// Keep downstream AsRef<StdPath> types free to implement AsyncFsOps themselves.
+trait AsyncPath: AsRef<StdPath> + Sync {}
+
+impl AsyncPath for Path {}
+impl AsyncPath for StdPath {}
+
 #[async_trait::async_trait]
-impl AsyncFsOps for Path {
+impl<P: AsyncPath + ?Sized> AsyncFsOps for P {
     async fn canonicalize(&self) -> io::Result<Path> {
-        fs::canonicalize(self).await.map(Self::from)
+        fs::canonicalize(self).await.map(Path::from)
     }
 
     #[cfg(unix)]
@@ -182,7 +190,7 @@ impl AsyncFsOps for Path {
 
     #[cfg(unix)]
     async fn chown(&self, uid: Option<u32>, gid: Option<u32>) -> io::Result<()> {
-        run_blocking(self, move |path| path.chown_sync(uid, gid)).await
+        run_blocking(self.as_ref(), move |path| path.chown_sync(uid, gid)).await
     }
 
     async fn copy_file(&self, dest: impl AsRef<StdPath> + Send) -> io::Result<u64> {
@@ -198,14 +206,14 @@ impl AsyncFsOps for Path {
     }
 
     async fn create_parent_dir_all(&self) -> io::Result<()> {
-        match self.as_path().parent() {
+        match self.as_ref().parent() {
             Some(parent) => fs::create_dir_all(parent).await,
             None => Ok(()),
         }
     }
 
     async fn empty_dir(&self) -> io::Result<()> {
-        run_blocking(self, SyncFsOps::empty_dir_sync).await
+        run_blocking(self.as_ref(), SyncFsOps::empty_dir_sync).await
     }
 
     async fn try_exists(&self) -> io::Result<bool> {
@@ -265,8 +273,8 @@ impl AsyncFsOps for Path {
     }
 
     async fn persist_to(&self, dest: impl AsRef<StdPath> + Send) -> io::Result<Path> {
-        let dest = Self::new(dest);
-        run_blocking(self, move |source| {
+        let dest = Path::new(dest);
+        run_blocking(self.as_ref(), move |source| {
             atomic_write::persist(source, &dest)?;
             Ok(dest)
         })
@@ -282,15 +290,15 @@ impl AsyncFsOps for Path {
     }
 
     async fn read_dir_entries(&self) -> io::Result<Vec<AsyncPathEntry>> {
-        collect_dir(self, AsyncPathEntry).await
+        collect_dir(self.as_ref(), AsyncPathEntry).await
     }
 
     async fn read_dir_names_lossy(&self) -> io::Result<Vec<String>> {
-        collect_dir(self, |entry| name_lossy(entry.file_name())).await
+        collect_dir(self.as_ref(), |entry| name_lossy(entry.file_name())).await
     }
 
     async fn read_dir_paths(&self) -> io::Result<Vec<Path>> {
-        collect_dir(self, |entry| Self::from(entry.path())).await
+        collect_dir(self.as_ref(), |entry| Path::from(entry.path())).await
     }
 
     async fn read_if_exists(&self) -> io::Result<Option<Vec<u8>>> {
@@ -302,7 +310,7 @@ impl AsyncFsOps for Path {
     }
 
     async fn read_link(&self) -> io::Result<Path> {
-        fs::read_link(self).await.map(Self::from)
+        fs::read_link(self).await.map(Path::from)
     }
 
     async fn read(&self) -> io::Result<Vec<u8>> {
@@ -335,7 +343,7 @@ impl AsyncFsOps for Path {
 
     async fn rename_to(&self, dest: impl AsRef<StdPath> + Send) -> io::Result<Path> {
         fs::rename(self, dest.as_ref()).await?;
-        Ok(Self::new(dest))
+        Ok(Path::new(dest))
     }
 
     async fn set_permissions(&self, permissions: Permissions) -> io::Result<()> {
@@ -356,11 +364,11 @@ impl AsyncFsOps for Path {
     }
 
     async fn touch(&self) -> io::Result<()> {
-        run_blocking(self, SyncFsOps::touch_sync).await
+        run_blocking(self.as_ref(), SyncFsOps::touch_sync).await
     }
 
     async fn write_atomic(&self, contents: impl AsRef<[u8]> + Send) -> io::Result<()> {
-        write_atomic_owned(self, contents.as_ref().to_vec(), |_| Ok(())).await
+        write_atomic_owned(self.as_ref(), contents.as_ref().to_vec(), |_| Ok(())).await
     }
 
     async fn write_atomic_with(
@@ -368,11 +376,11 @@ impl AsyncFsOps for Path {
         contents: impl AsRef<[u8]> + Send,
         prepare: impl for<'a> FnOnce(&'a Path) -> io::Result<()> + Send + 'static,
     ) -> io::Result<()> {
-        write_atomic_owned(self, contents.as_ref().to_vec(), prepare).await
+        write_atomic_owned(self.as_ref(), contents.as_ref().to_vec(), prepare).await
     }
 
     async fn write_json_pretty_atomic<T: Serialize + Sync + ?Sized>(&self, data: &T) -> serde_json::Result<()> {
-        write_atomic_owned(self, serde_json::to_vec_pretty(data)?, |_| Ok(()))
+        write_atomic_owned(self.as_ref(), serde_json::to_vec_pretty(data)?, |_| Ok(()))
             .await
             .map_err(serde_json::Error::io)
     }
@@ -388,7 +396,7 @@ impl AsyncFsOps for Path {
     }
 }
 
-async fn collect_dir<T>(path: &Path, map_entry: impl Fn(DirEntry) -> T) -> io::Result<Vec<T>> {
+async fn collect_dir<T>(path: &StdPath, map_entry: impl Fn(DirEntry) -> T) -> io::Result<Vec<T>> {
     let mut entries = Vec::new();
     let mut read_dir = fs::read_dir(path).await?;
     while let Some(entry) = read_dir.next_entry().await? {
@@ -430,7 +438,7 @@ impl AsyncPathEntry {
 }
 
 async fn write_atomic_owned(
-    path: &Path,
+    path: &StdPath,
     contents: Vec<u8>,
     prepare: impl FnOnce(&Path) -> io::Result<()> + Send + 'static,
 ) -> io::Result<()> {
@@ -438,10 +446,10 @@ async fn write_atomic_owned(
 }
 
 async fn run_blocking<T: Send + 'static>(
-    path: &Path,
+    path: &StdPath,
     operation: impl FnOnce(&Path) -> io::Result<T> + Send + 'static,
 ) -> io::Result<T> {
-    let path = path.clone();
+    let path = Path::from(path);
     tokio::task::spawn_blocking(move || operation(&path)).await?
 }
 

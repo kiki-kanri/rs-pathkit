@@ -13,6 +13,18 @@ use pathkit::{
 use tempfile::tempdir;
 
 #[tokio::test]
+async fn borrowed_std_path_can_write_and_read_a_file() -> io::Result<()> {
+    let directory = tempdir()?;
+    let file = directory.path().join("file.txt");
+    let path = file.as_path();
+
+    path.write_atomic(b"content").await?;
+    assert_eq!(path.read_to_string().await?, "content");
+    assert!(AsyncFsOps::is_file(path).await?);
+    Ok(())
+}
+
+#[tokio::test]
 async fn rename_to_moves_file_and_returns_destination() -> io::Result<()> {
     let directory = tempdir()?;
     let source = path!(&directory) / "source.txt";
