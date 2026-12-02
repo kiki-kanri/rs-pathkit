@@ -91,65 +91,86 @@ impl Path {
             return Self::from(base);
         }
 
-        let absolute = bytes.starts_with(b"/");
-        // A full reduction lets the compiler check ordinary absolute paths in blocks.
-        if absolute
-            && !bytes.ends_with(b"/")
-            && !bytes.array_windows().fold(false, |found, &[left, right]| {
-                found | ((left == b'/') & matches!(right, b'/' | b'.'))
-            })
+        // A dot component touches a slash or a path boundary on each side. Either direction
+        // can prove the spelling is already usable, including hidden and dot-suffixed names.
+        fn plain(bytes: &[u8]) -> bool {
+            fn clear_neighbors<const SLASH: usize>(bytes: &[u8]) -> bool {
+                !bytes.array_windows::<2>().fold(false, |found, pair| {
+                    found | ((pair[SLASH] == b'/') & matches!(pair[1 - SLASH], b'/' | b'.'))
+                })
+            }
+
+            (!bytes.starts_with(b".") && clear_neighbors::<0>(bytes))
+                || (!bytes.ends_with(b".") && clear_neighbors::<1>(bytes))
+        }
+
+        let base_bytes = base.as_os_str().as_bytes();
+        let plain_base = plain(base_bytes).then(|| base_bytes.strip_suffix(b"/").unwrap_or(base_bytes));
+        if let Some(prefix) = plain_base
+            && plain(bytes)
         {
-            return Self::from(self.as_path());
+            let path = bytes.strip_suffix(b"/").filter(|p| !p.is_empty()).unwrap_or(bytes);
+            if base_bytes.is_empty() {
+                return Self::from(OsStr::from_bytes(path));
+            }
+
+            return Self(OsString::from_vec([prefix, b"/", path].concat()).into());
         }
 
-        let path_parts = bytes
-            .rsplit(|&b| b == b'/')
-            .filter(|&part| !matches!(part, b"" | b"."))
-            .map(|part| (part, part == b".."));
-
-        let base_parts = base
-            .iter()
-            .rev()
-            .map(OsStr::as_bytes)
-            .take_while(|&part| part != b"/")
-            .map(|part| (part, false));
-
-        let mut components_to_skip = 0_usize;
-        let parts = path_parts
-            .chain(base_parts)
-            .filter_map(move |(part, cancels_preceding)| {
-                if cancels_preceding {
-                    components_to_skip += 1;
-                    None
-                } else if components_to_skip > 0 {
-                    components_to_skip -= 1;
-                    None
-                } else {
-                    Some(part)
+        // Only parents in the input cancel components. Parents remaining in the base are literal.
+        fn visit_components_rev(
+            path: &[u8],
+            base: &StdPath,
+            plain_base: Option<&[u8]>,
+            mut visit: impl FnMut(&[u8]) -> bool,
+        ) {
+            let mut parents = 0;
+            for part in path.rsplit(|&byte| byte == b'/') {
+                match part {
+                    b"" | b"." => {},
+                    b".." => parents += 1,
+                    _ if parents != 0 => parents -= 1,
+                    _ if !visit(part) => return,
+                    _ => {},
                 }
-            });
+            }
 
-        // Scanning backwards avoids a component stack even when a long path collapses to "/".
-        let len_with_separators = parts.clone().map(|part| part.len() + 1).sum::<usize>();
-        let len = if absolute || base.has_root() {
-            len_with_separators.max(1)
-        } else {
-            len_with_separators.saturating_sub(1)
-        };
-
-        // Normalization only removes bytes. When the lengths match, the ordinary join is already exact.
-        let base_len = base.as_os_str().len();
-        if len == base_len + usize::from(base_len != 0) + bytes.len() {
-            return join(base, self.as_path());
+            if let Some(prefix) = plain_base {
+                // The untouched base prefix can be copied as one span after consuming parents.
+                let prefix = prefix.strip_prefix(b"/").unwrap_or(prefix);
+                if let Some(part) = prefix.rsplitn(parents + 1, |&byte| byte == b'/').nth(parents)
+                    && !part.is_empty()
+                {
+                    visit(part);
+                }
+            } else {
+                for part in base.iter().rev().skip(parents) {
+                    if part == "/" || !visit(part.as_bytes()) {
+                        break;
+                    }
+                }
+            }
         }
 
-        let mut out = vec![b'/'; len];
-        let mut end = len;
-        for part in parts {
+        let rooted = self.0.has_root() || base.has_root();
+        let mut len = 0;
+        visit_components_rev(bytes, base, plain_base, |part| {
+            len += part.len() + 1;
+            true
+        });
+
+        if len == 0 {
+            return Self::new(if rooted { "/" } else { "" });
+        }
+
+        let mut end = len - usize::from(!rooted);
+        let mut out = vec![b'/'; end];
+        visit_components_rev(bytes, base, plain_base, |part| {
             let start = end - part.len();
             out[start..end].copy_from_slice(part);
             end = start.saturating_sub(1);
-        }
+            end != 0
+        });
 
         Self(OsString::from_vec(out).into())
     }
