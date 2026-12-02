@@ -25,10 +25,8 @@ use serde::{
     Serialize,
 };
 
-/// An owned path with the component-wise equality, hashing, and ordering of [`PathBuf`].
-///
-/// The `/` operator follows [`Path::join`]. As with [`std::path::Path::with_extension`] and
-/// [`std::path::Path::with_added_extension`], a separator in the extension causes a panic.
+/// Comparison and hashing follow [`PathBuf`] components. The `/` operator follows [`Path::join`].
+/// As with [`std::path::Path::with_extension`], a path separator in an extension causes a panic.
 ///
 /// Serialization requires UTF-8. [`fmt::Display`] replaces invalid Unicode with `U+FFFD`.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, AsRef, From, Into)]
@@ -36,6 +34,13 @@ use serde::{
 #[from(&str, &OsStr, &StdPath, &PathBuf, String, std::ffi::OsString, PathBuf)]
 #[serde(transparent)]
 pub struct Path(PathBuf);
+
+// A blanket impl for all AsRef<StdPath> types would prevent downstream types from implementing the filesystem traits.
+pub(crate) trait FsPath: AsRef<StdPath> {}
+
+impl FsPath for Path {}
+
+impl FsPath for StdPath {}
 
 impl Path {
     pub fn new(path: impl AsRef<StdPath>) -> Self {
@@ -368,6 +373,7 @@ mod tests {
             (b"", b"//a///b/.", b"//a///b/."),
             (b"x", b".", b"./x"),
             (b"./x", b"./rel", b"./rel/x"),
+            (b"./x", b"/a//b", b"/a/b/x"),
             (b"x", b"/", b"/x"),
             (b"x", b"/base/", b"/base/x"),
             (b"..", b"/", b"/"),

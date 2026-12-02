@@ -59,7 +59,6 @@ pub(crate) fn publish(file: File, mut guard: TempGuard, dest: &StdPath, mode: Pu
             PublishMode::Replace => rename_retrying(&guard.path, dest)?,
             PublishMode::NoClobber => {
                 fs::hard_link(&guard.path, dest)?;
-                // The destination is already published, so a leftover temporary name is not an error.
                 let _ = fs::remove_file(&guard.path);
             },
         }

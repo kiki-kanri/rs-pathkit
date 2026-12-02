@@ -36,6 +36,7 @@ use crate::{
         PublishMode,
         TempGuard,
     },
+    path::FsPath,
 };
 
 /// Synchronous filesystem operations for [`Path`] and [`std::path::Path`].
@@ -52,8 +53,8 @@ use crate::{
 pub trait SyncFsOps {
     /// # Errors
     ///
-    /// Returns [`io::ErrorKind::InvalidInput`] when the destination has no file name. The same
-    /// validation applies to [`Self::write_atomic_with_sync`] and its wrappers.
+    /// Atomic writes return [`io::ErrorKind::InvalidInput`] for a destination without a file name
+    /// and [`io::ErrorKind::AlreadyExists`] if all temporary names tried are occupied.
     fn atomic_writer_sync(&self) -> io::Result<AtomicWriter>;
 
     fn canonicalize_sync(&self) -> io::Result<Path>;
@@ -80,6 +81,7 @@ pub trait SyncFsOps {
 
     fn try_exists_sync(&self) -> io::Result<bool>;
 
+    /// The receiver is the new link name in [`fs::hard_link`].
     fn hard_link_to_sync(&self, target: impl AsRef<StdPath>) -> io::Result<()>;
 
     #[cfg(unix)]
@@ -110,7 +112,8 @@ pub trait SyncFsOps {
 
     /// Syncs the source file before moving it with [`fs::rename`]. Keep the source name bound to
     /// the same file throughout the operation. On Windows, the source must be writable so its
-    /// buffers can be flushed. See [`Self::write_atomic_with_sync`] for directory syncing and retries.
+    /// buffers can be flushed. Only the destination directory is synced on Unix. See
+    /// [`Self::write_atomic_with_sync`] for publication errors and retries.
     ///
     /// # Errors
     ///
@@ -147,7 +150,6 @@ pub trait SyncFsOps {
 
     fn remove_file_sync(&self) -> io::Result<()>;
 
-    /// [`Self::persist_to_sync`] additionally syncs the file before renaming.
     fn rename_to_sync(&self, dest: impl AsRef<StdPath>) -> io::Result<Path>;
 
     fn set_permissions_sync(&self, permissions: Permissions) -> io::Result<()>;
@@ -195,14 +197,7 @@ pub trait SyncFsOps {
     fn write_sync(&self, contents: impl AsRef<[u8]>) -> io::Result<()>;
 }
 
-// Keep downstream AsRef<StdPath> types free to implement SyncFsOps themselves.
-trait SyncPath: AsRef<StdPath> {}
-
-impl SyncPath for Path {}
-
-impl SyncPath for StdPath {}
-
-impl<P: SyncPath + ?Sized> SyncFsOps for P {
+impl<P: FsPath + ?Sized> SyncFsOps for P {
     fn atomic_writer_sync(&self) -> io::Result<AtomicWriter> {
         let dest = self.as_ref();
         let (temp, file, permissions) = atomic_write::stage(dest)?;
@@ -544,7 +539,8 @@ impl AtomicWriter {
 
     /// Publishes through [`fs::hard_link`], which requires filesystem support and returns
     /// [`io::ErrorKind::AlreadyExists`] for an existing destination.
-    /// On Unix, a failure to sync the parent directory is reported after the destination link exists.
+    /// A temporary name can survive a successful commit if unlinking it fails. On Unix, an error
+    /// syncing the parent directory is reported after the destination link exists.
     pub fn commit_noclobber(self) -> io::Result<()> {
         self.finish(PublishMode::NoClobber)
     }

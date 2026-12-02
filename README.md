@@ -23,7 +23,7 @@ No features are enabled by default.
 | Feature | Enables |
 | --- | --- |
 | `full` | Every feature below |
-| `async-fs-ops` | The `async_fs_ops` module: Tokio-backed async counterparts of the sync operations; needs a Tokio runtime |
+| `async-fs-ops` | Enables `AsyncFsOps` and async directory iteration. Requires a Tokio runtime. |
 
 ## License
 

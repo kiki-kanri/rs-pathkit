@@ -34,6 +34,7 @@ use tokio::fs::{
 use crate::{
     Path,
     atomic_write,
+    path::FsPath,
     sync_fs_ops::{
         SyncFsOps,
         name_lossy,
@@ -48,10 +49,8 @@ use crate::{
 /// and reports panics as [`io::Error`]. `write_atomic*` copy `contents` before submitting the task.
 /// JSON serialization and deserialization run on the polling thread.
 ///
-/// With this trait in scope, `path.metadata().await` calls the async method on [`Path`]
-/// and `path.as_path().metadata()` calls the synchronous method. On a borrowed
-/// [`std::path::Path`], `path.metadata()` is synchronous. Use `AsyncFsOps::metadata(path).await`
-/// to call the async method when the names overlap.
+/// On a borrowed [`std::path::Path`], inherent methods take precedence. Use
+/// `AsyncFsOps::metadata(path).await` for the async call.
 ///
 /// # Panics
 ///
@@ -171,15 +170,8 @@ pub trait AsyncFsOps {
     async fn write(&self, contents: impl AsRef<[u8]> + Send) -> io::Result<()>;
 }
 
-// Keep downstream AsRef<StdPath> types free to implement AsyncFsOps themselves.
-trait AsyncPath: AsRef<StdPath> + Sync {}
-
-impl AsyncPath for Path {}
-
-impl AsyncPath for StdPath {}
-
 #[async_trait::async_trait]
-impl<P: AsyncPath + ?Sized> AsyncFsOps for P {
+impl<P: FsPath + Sync + ?Sized> AsyncFsOps for P {
     async fn canonicalize(&self) -> io::Result<Path> {
         fs::canonicalize(self).await.map(Path::from)
     }
@@ -408,7 +400,7 @@ async fn collect_dir<T>(path: &StdPath, map_entry: impl Fn(DirEntry) -> T) -> io
 }
 
 /// Shares the symlink and file descriptor behavior of [`crate::sync_fs_ops::PathEntry`].
-/// [`DirEntry::metadata`] and [`DirEntry::file_type`] use Tokio's blocking pool for filesystem queries.
+/// Tokio dispatches [`DirEntry::metadata`] to its blocking pool. [`DirEntry::file_type`] can use a cached value.
 #[derive(Debug, From)]
 pub struct AsyncPathEntry(DirEntry);
 
