@@ -1,5 +1,35 @@
 # Changelog
 
+## v4.1.0
+
+[compare changes](https://github.com/kiki-kanri/rs-pathkit/compare/v4.0.5...v4.1.0)
+
+### 🚀 Enhancements
+
+- Implement SyncFsOps for borrowed standard paths ([b6480cf](https://github.com/kiki-kanri/rs-pathkit/commit/b6480cf))
+- Implement AsyncFsOps for borrowed standard paths ([19fd354](https://github.com/kiki-kanri/rs-pathkit/commit/19fd354))
+
+### 🔥 Performance
+
+- Avoid allocating a string for atomic write temporary names ([3e5a592](https://github.com/kiki-kanri/rs-pathkit/commit/3e5a592))
+- Skip component traversal for plain Unix paths during normalization ([ae29aea](https://github.com/kiki-kanri/rs-pathkit/commit/ae29aea))
+
+### 💅 Refactors
+
+- **fs:** Share the path bound for sync and async operations ([389137f](https://github.com/kiki-kanri/rs-pathkit/commit/389137f))
+
+### 🏡 Chore
+
+- Lint code ([00b3e33](https://github.com/kiki-kanri/rs-pathkit/commit/00b3e33))
+
+### ✅ Tests
+
+- **fs:** Cover atomic replacement and filesystem error propagation ([e90cf1c](https://github.com/kiki-kanri/rs-pathkit/commit/e90cf1c))
+
+### ❤️ Contributors
+
+- Kiki-kanri
+
 ## v4.0.5
 
 [compare changes](https://github.com/kiki-kanri/rs-pathkit/compare/v4.0.4...v4.0.5)
