@@ -26,7 +26,9 @@ use tempfile::{
 
 const _: fn() = || {
     fn auto_traits<T: Send + Sync + Unpin>() {}
+
     fn fs_ops<T: SyncFsOps + ?Sized>() {}
+
     fn owned_path<
         T: std::ops::Deref<Target = StdPath>
             + AsRef<std::ffi::OsStr>
@@ -35,8 +37,11 @@ const _: fn() = || {
             + serde::de::DeserializeOwned,
     >() {
     }
+
     fn entry<T: From<fs::DirEntry>>() {}
+
     fn writer<T: Write>() {}
+
     fn entries<T: Iterator<Item = io::Result<PathEntry>>>() {}
 
     auto_traits::<Path>();
@@ -150,6 +155,7 @@ fn if_exists_sync_methods_propagate_errors_other_than_not_found() -> io::Result<
                 path.remove_file_if_exists_sync().map(drop),
             ),
         ];
+
         for (method, result) in results {
             assert_eq!(result.map_err(|error| error.kind()), Err(expected), "{method}");
         }
@@ -189,6 +195,7 @@ fn touch_sync_creates_missing_file_without_creating_parents() -> io::Result<()> 
             .map_err(|error| error.kind()),
         Err(io::ErrorKind::NotFound)
     );
+
     Ok(())
 }
 
@@ -641,6 +648,7 @@ fn json_writers_preserve_existing_contents_on_serialization_error() -> io::Resul
         let error = result.expect_err("JSON object keys cannot be arrays");
         assert_eq!(error.classify(), serde_json::error::Category::Syntax);
     }
+
     assert_eq!(file.read_sync()?, b"old");
     assert_eq!(path!(&directory).read_dir_names_lossy_sync()?, ["data.json"]);
     Ok(())
@@ -862,10 +870,12 @@ fn failed_replace_keeps_destination_and_cleans_up() -> io::Result<()> {
     let expected = fs::rename(&source, &dest)
         .expect_err("cannot replace a directory with a file")
         .kind();
+
     assert_eq!(
         dest.write_atomic_sync(b"new").map_err(|error| error.kind()),
         Err(expected)
     );
+
     assert_eq!(
         source.persist_to_sync(&dest).map_err(|error| error.kind()),
         Err(expected)
@@ -907,10 +917,12 @@ fn write_atomic_sync_gives_up_after_retrying_a_destination_without_delete_sharin
     let error = dest
         .write_atomic_sync(b"new")
         .expect_err("open reader prevented replacement");
+
     assert!(matches!(
         error.raw_os_error().and_then(|code| u32::try_from(code).ok()),
         Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION)
     ));
+
     assert!(started.elapsed() >= Duration::from_millis(900));
     drop(lock);
 

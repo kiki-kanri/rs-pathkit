@@ -16,7 +16,9 @@ use tempfile::tempdir;
 
 const _: fn() = || {
     fn auto_traits<T: Send + Sync + Unpin>() {}
+
     fn fs_ops<T: AsyncFsOps + ?Sized>() {}
+
     fn entry<T: From<tokio::fs::DirEntry>>() {}
 
     auto_traits::<AsyncPathEntry>();
@@ -86,6 +88,7 @@ async fn read_dir_helpers_collect_all_entries() -> io::Result<()> {
         missing.read_dir().await.expect_err("missing directory").kind(),
         io::ErrorKind::NotFound
     );
+
     assert!(missing.read_dir_if_exists().await?.is_none());
     for mut read_dir in [
         directory.read_dir().await?,
@@ -95,9 +98,11 @@ async fn read_dir_helpers_collect_all_entries() -> io::Result<()> {
         while let Some(entry) = read_dir.next_entry().await? {
             streamed_paths.push(entry.path());
         }
+
         streamed_paths.sort();
         assert_eq!(streamed_paths, paths);
     }
+
     Ok(())
 }
 
@@ -170,6 +175,7 @@ async fn symlink_metadata_if_exists_returns_some_for_dangling_symlink() -> io::R
         AsyncFsOps::is_file(link.as_path()).await.map_err(|error| error.kind()),
         Err(io::ErrorKind::NotFound)
     );
+
     assert!(link.metadata_if_exists().await?.is_none());
     assert!(
         link.symlink_metadata_if_exists()
@@ -272,6 +278,7 @@ async fn json_writers_preserve_existing_contents_on_serialization_error() -> io:
         let error = result.expect_err("JSON object keys cannot be arrays");
         assert_eq!(error.classify(), serde_json::error::Category::Syntax);
     }
+
     assert_eq!(file.read().await?, b"old");
     assert_eq!(path!(&directory).read_dir_names_lossy().await?, ["data.json"]);
     Ok(())
