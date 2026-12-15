@@ -1042,6 +1042,54 @@ fn atomic_writer_with_mode_keeps_temp_writable_by_path_and_applies_mode_at_commi
     Ok(())
 }
 
+#[test]
+fn remove_stale_atomic_writes_sync_removes_only_unused_temporary_files() -> io::Result<()> {
+    let temp_dir = tempdir()?;
+    let dir = path!(&temp_dir);
+    let orphan = &dir / ".pathkit-1-2-3.tmp";
+    orphan.write_sync(b"orphan")?;
+    let unrelated = [".pathkit-1-2.tmp", ".pathkit-1-2-3.tmp.bak", ".pathkit-g-2-3.tmp"];
+    for name in unrelated {
+        (&dir / name).write_sync(b"keep")?;
+    }
+
+    (&dir / ".pathkit-4-5-6.tmp").create_dir_sync()?;
+    let writer = (&dir / "dest").atomic_writer_sync()?;
+
+    assert_eq!(dir.remove_stale_atomic_writes_sync()?, 1);
+    assert!(!orphan.try_exists_sync()?);
+    assert!(writer.path().is_file_sync()?);
+    assert!((&dir / ".pathkit-4-5-6.tmp").is_dir_sync()?);
+    for name in unrelated {
+        assert!((&dir / name).is_file_sync()?);
+    }
+
+    writer.commit()?;
+    assert_eq!((&dir / "dest").read_sync()?, b"");
+    Ok(())
+}
+
+#[test]
+fn temporary_file_names_are_rejected_as_destinations() -> io::Result<()> {
+    let temp_dir = tempdir()?;
+    let dest = path!(&temp_dir) / ".pathkit-1-2-3.tmp";
+    let source = path!(&temp_dir) / "source";
+    source.write_sync(b"x")?;
+
+    assert_eq!(
+        dest.write_atomic_sync(b"x").map_err(|error| error.kind()),
+        Err(io::ErrorKind::InvalidInput)
+    );
+
+    assert_eq!(
+        source.persist_to_sync(&dest).map_err(|error| error.kind()),
+        Err(io::ErrorKind::InvalidInput)
+    );
+
+    assert!(source.is_file_sync()?);
+    Ok(())
+}
+
 #[cfg(unix)]
 #[test]
 fn atomic_writer_keeps_mode_set_by_the_caller() -> io::Result<()> {

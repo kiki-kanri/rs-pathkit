@@ -44,9 +44,10 @@ use crate::{
 
 /// Async counterparts of [`SyncFsOps`]. Direct filesystem wrappers use [`tokio::fs`].
 ///
-/// `create_dir_all_with_mode`, `empty_dir`, `touch`, `write_atomic*`, `write_json_pretty_atomic`,
-/// `persist_to`, and `chown` each run their filesystem work in one Tokio blocking task and report
-/// its panics as [`io::Error`]. `write_atomic*` copy `contents` before submitting the task.
+/// `create_dir_all_with_mode`, `empty_dir`, `remove_stale_atomic_writes`, `touch`, `write_atomic*`,
+/// `write_json_pretty_atomic`, `persist_to`, and `chown` each run their filesystem work in one
+/// Tokio blocking task and report its panics as [`io::Error`]. `write_atomic*` copy `contents`
+/// before submitting the task.
 /// JSON serialization and deserialization run on the polling thread.
 ///
 /// On a borrowed [`std::path::Path`], inherent methods take precedence. Use
@@ -119,6 +120,9 @@ pub trait AsyncFsOps {
     async fn read_dir_if_exists(&self) -> io::Result<Option<AsyncReadDir>>;
 
     async fn read_dir(&self) -> io::Result<AsyncReadDir>;
+
+    /// See [`SyncFsOps::remove_stale_atomic_writes_sync`].
+    async fn remove_stale_atomic_writes(&self) -> io::Result<usize>;
 
     async fn read_dir_entries(&self) -> io::Result<Vec<AsyncPathEntry>>;
 
@@ -288,6 +292,10 @@ impl<P: FsPath + Sync + ?Sized> AsyncFsOps for P {
 
     async fn read_dir(&self) -> io::Result<AsyncReadDir> {
         fs::read_dir(self).await.map(AsyncReadDir)
+    }
+
+    async fn remove_stale_atomic_writes(&self) -> io::Result<usize> {
+        run_blocking(self.as_ref(), SyncFsOps::remove_stale_atomic_writes_sync).await
     }
 
     async fn read_dir_entries(&self) -> io::Result<Vec<AsyncPathEntry>> {

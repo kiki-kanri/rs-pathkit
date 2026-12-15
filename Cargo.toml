@@ -174,7 +174,7 @@ tokio = { version = "1.54.2", features = ["fs", "rt"], optional = true }
 
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.101.0", features = ["Win32_Foundation"] }
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 
 # Linux-only deps.
 [target.'cfg(target_os = "linux")'.dependencies]

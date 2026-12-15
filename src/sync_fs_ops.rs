@@ -54,6 +54,7 @@ pub trait SyncFsOps {
     /// # Errors
     ///
     /// Atomic writes return [`io::ErrorKind::InvalidInput`] for a destination without a file name
+    /// or with a name reserved for temporary files (see [`Self::remove_stale_atomic_writes_sync`]),
     /// and [`io::ErrorKind::AlreadyExists`] if all temporary names tried are occupied.
     fn atomic_writer_sync(&self) -> io::Result<AtomicWriter>;
 
@@ -127,12 +128,27 @@ pub trait SyncFsOps {
     /// buffers can be flushed. Only the destination directory is synced on Unix. See
     /// [`Self::write_atomic_sync`] for publication errors and retries.
     ///
+    /// Destinations named like atomic write temporary files return
+    /// [`io::ErrorKind::InvalidInput`]; see [`Self::remove_stale_atomic_writes_sync`].
+    ///
     /// # Errors
     ///
     /// Returns [`io::ErrorKind::InvalidInput`] for a symlink or other non-regular source.
     fn persist_to_sync(&self, dest: impl AsRef<StdPath>) -> io::Result<Path>;
 
     fn read_dir_entries_sync(&self) -> io::Result<Vec<PathEntry>>;
+
+    /// Removes temporary files left in this directory by interrupted atomic writes and returns
+    /// how many were removed. Safe to call while other writers are active: a live writer keeps its
+    /// temporary file locked with `flock` on Unix and open on Windows, and such files are skipped.
+    /// Files that are in use, cannot be opened for writing because of their permissions, or cannot
+    /// be locked are skipped too. Network filesystems may not propagate locks between clients.
+    ///
+    /// A cleanup racing a writer between closing its staged file and publishing it makes that
+    /// write fail with [`io::ErrorKind::NotFound`], leaving the destination unchanged.
+    ///
+    /// Temporary names match `.pathkit-{hex}-{hex}-{hex}.tmp` and are rejected as destinations.
+    fn remove_stale_atomic_writes_sync(&self) -> io::Result<usize>;
 
     fn read_dir_names_lossy_sync(&self) -> io::Result<Vec<String>>;
 
@@ -342,6 +358,10 @@ impl<P: FsPath + ?Sized> SyncFsOps for P {
         Ok(Path::new(dest))
     }
 
+    fn remove_stale_atomic_writes_sync(&self) -> io::Result<usize> {
+        atomic_write::remove_stale(self.as_ref())
+    }
+
     fn read_dir_entries_sync(&self) -> io::Result<Vec<PathEntry>> {
         self.read_dir_sync()?.collect()
     }
@@ -532,16 +552,16 @@ impl AtomicWriter {
     }
 
     /// Writes through this path must be in place so commit syncs and publishes the same file.
+    /// On Linux CIFS mounts, which enforce `flock` locks, writes by path fail with
+    /// [`io::ErrorKind::PermissionDenied`].
     pub fn path(&self) -> &Path {
         &self.temp.path
     }
 
+    /// The handle is write-only; `&File` implements [`Write`] and [`Seek`](io::Seek). Unlocking it
+    /// lets [`SyncFsOps::remove_stale_atomic_writes_sync`] delete the file before commit.
     pub fn file(&self) -> &File {
         &self.file
-    }
-
-    pub fn file_mut(&mut self) -> &mut File {
-        &mut self.file
     }
 
     /// Publishes using the replacement behavior in [`SyncFsOps::write_atomic_sync`].
@@ -551,7 +571,8 @@ impl AtomicWriter {
 
     /// Publishes through [`fs::hard_link`], which requires filesystem support and returns
     /// [`io::ErrorKind::AlreadyExists`] for an existing destination.
-    /// A temporary name can survive a successful commit if unlinking it fails. On Unix, an error
+    /// A temporary name can survive a successful commit if unlinking it fails; it is then removed by
+    /// [`SyncFsOps::remove_stale_atomic_writes_sync`]. On Unix, an error
     /// syncing the parent directory is reported after the destination link exists.
     pub fn commit_noclobber(self) -> io::Result<()> {
         self.finish(PublishMode::NoClobber)
