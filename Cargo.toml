@@ -162,7 +162,7 @@ derive_more = { version = "2.1.1", features = ["as_ref", "from", "into"] }
 path-absolutize = "4.0.1"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
-tokio = { version = "1.54.1", features = ["fs", "rt"], optional = true }
+tokio = { version = "1.54.2", features = ["fs", "rt"], optional = true }
 
 # -----------------------------------------------------------------------------
 # OS / family-specific dependencies
@@ -283,7 +283,7 @@ windows-sys = { version = "0.101.0", features = ["Win32_Foundation"] }
 # Test/example/bench-only dependencies.
 [dev-dependencies]
 tempfile = "3.27.0"
-tokio = { version = "1.54.1", features = ["macros"] }
+tokio = { version = "1.54.2", features = ["macros"] }
 
 # -----------------------------------------------------------------------------
 # Target-specific development dependencies
