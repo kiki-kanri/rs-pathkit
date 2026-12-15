@@ -51,11 +51,7 @@ use crate::{
 /// - `*_if_exists` methods convert only [`io::ErrorKind::NotFound`] to `None` or `false`.
 /// - JSON methods expose filesystem error kinds through [`serde_json::Error::io_error_kind`].
 pub trait SyncFsOps {
-    /// # Errors
-    ///
-    /// Atomic writes return [`io::ErrorKind::InvalidInput`] for a destination without a file name
-    /// or with a name reserved for temporary files (see [`Self::remove_stale_atomic_writes_sync`]),
-    /// and [`io::ErrorKind::AlreadyExists`] if all temporary names tried are occupied.
+    /// Returns the staging errors of [`Self::write_atomic_sync`]; the rest surface at commit.
     fn atomic_writer_sync(&self) -> io::Result<AtomicWriter>;
 
     /// Like [`Self::atomic_writer_sync`], publishing with exactly `mode` as in
@@ -128,12 +124,10 @@ pub trait SyncFsOps {
     /// buffers can be flushed. Only the destination directory is synced on Unix. See
     /// [`Self::write_atomic_sync`] for publication errors and retries.
     ///
-    /// Destinations named like atomic write temporary files return
-    /// [`io::ErrorKind::InvalidInput`]; see [`Self::remove_stale_atomic_writes_sync`].
-    ///
     /// # Errors
     ///
-    /// Returns [`io::ErrorKind::InvalidInput`] for a symlink or other non-regular source.
+    /// Returns [`io::ErrorKind::InvalidInput`] for a symlink or other non-regular source, or a
+    /// destination named like a temporary file.
     fn persist_to_sync(&self, dest: impl AsRef<StdPath>) -> io::Result<Path>;
 
     fn read_dir_entries_sync(&self) -> io::Result<Vec<PathEntry>>;
@@ -147,7 +141,8 @@ pub trait SyncFsOps {
     /// A cleanup racing a writer between closing its staged file and publishing it makes that
     /// write fail with [`io::ErrorKind::NotFound`], leaving the destination unchanged.
     ///
-    /// Temporary names match `.pathkit-{hex}-{hex}-{hex}.tmp` and are rejected as destinations.
+    /// Temporary names match `.pathkit-{a}-{b}-{c}.tmp`, where `a` and `b` have 1 to 8 and `c` 1 to
+    /// 16 lowercase hexadecimal digits.
     fn remove_stale_atomic_writes_sync(&self) -> io::Result<usize>;
 
     fn read_dir_names_lossy_sync(&self) -> io::Result<Vec<String>>;
@@ -208,6 +203,12 @@ pub trait SyncFsOps {
     /// directory for reading first and syncs it after the destination changes, so syncing the
     /// directory can fail after replacement. On Windows rename retries sharing, lock, and
     /// access-denied errors for about one second.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`io::ErrorKind::InvalidInput`] for a destination without a file name or named like
+    /// a temporary file (see [`Self::remove_stale_atomic_writes_sync`]), and
+    /// [`io::ErrorKind::AlreadyExists`] if all temporary names tried are occupied.
     fn write_atomic_sync(&self, contents: impl AsRef<[u8]>) -> io::Result<()>;
 
     /// Like [`Self::write_atomic_sync`], but the published file has exactly `mode`, regardless of

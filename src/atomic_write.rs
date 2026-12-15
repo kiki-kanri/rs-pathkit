@@ -80,8 +80,7 @@ pub(crate) enum PublishMode {
 }
 
 /// The file is closed before publication: an open writable handle would make executing the
-/// destination fail on Linux and block Windows readers that deny write sharing. A cleanup racing
-/// into that gap makes publication fail with [`io::ErrorKind::NotFound`] and leaves `dest` intact.
+/// destination fail on Linux and block Windows readers that deny write sharing.
 pub(crate) fn publish(file: File, mut guard: TempGuard, dest: &StdPath, mode: PublishMode) -> io::Result<()> {
     file.sync_all()?;
     drop(file);
@@ -122,7 +121,6 @@ pub(crate) fn persist(source: &StdPath, dest: &StdPath) -> io::Result<()> {
     place_durably(dest, |dest| rename_retrying(source, dest))
 }
 
-/// Removes temporary files in `dir` whose writers are gone, returning how many were removed.
 pub(crate) fn remove_stale(dir: &StdPath) -> io::Result<usize> {
     let mut removed = 0;
     for entry in fs::read_dir(dir)? {

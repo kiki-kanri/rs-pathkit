@@ -47,8 +47,7 @@ use crate::{
 /// `create_dir_all_with_mode`, `empty_dir`, `remove_stale_atomic_writes`, `touch`, `write_atomic*`,
 /// `write_json_pretty_atomic`, `persist_to`, and `chown` each run their filesystem work in one
 /// Tokio blocking task and report its panics as [`io::Error`]. `write_atomic*` copy `contents`
-/// before submitting the task.
-/// JSON serialization and deserialization run on the polling thread.
+/// before submitting the task. JSON serialization and deserialization run on the polling thread.
 ///
 /// On a borrowed [`std::path::Path`], inherent methods take precedence. Use
 /// `AsyncFsOps::metadata(path).await` for the async call.
@@ -75,7 +74,6 @@ pub trait AsyncFsOps {
 
     async fn create_dir_all(&self) -> io::Result<()>;
 
-    /// See [`SyncFsOps::create_dir_all_with_mode_sync`].
     #[cfg(unix)]
     async fn create_dir_all_with_mode(&self, mode: u32) -> io::Result<()>;
 
@@ -121,7 +119,6 @@ pub trait AsyncFsOps {
 
     async fn read_dir(&self) -> io::Result<AsyncReadDir>;
 
-    /// See [`SyncFsOps::remove_stale_atomic_writes_sync`].
     async fn remove_stale_atomic_writes(&self) -> io::Result<usize>;
 
     async fn read_dir_entries(&self) -> io::Result<Vec<AsyncPathEntry>>;
@@ -163,10 +160,8 @@ pub trait AsyncFsOps {
 
     async fn touch(&self) -> io::Result<()>;
 
-    /// See [`SyncFsOps::write_atomic_sync`].
     async fn write_atomic(&self, contents: impl AsRef<[u8]> + Send) -> io::Result<()>;
 
-    /// See [`SyncFsOps::write_atomic_with_mode_sync`].
     #[cfg(unix)]
     async fn write_atomic_with_mode(&self, contents: impl AsRef<[u8]> + Send, mode: u32) -> io::Result<()>;
 

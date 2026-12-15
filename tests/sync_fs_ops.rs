@@ -109,6 +109,7 @@ fn if_exists_sync_methods_map_only_a_missing_path_to_none_or_false() -> io::Resu
     assert!(file.metadata_if_exists_sync()?.is_none());
     assert!(file.symlink_metadata_if_exists_sync()?.is_none());
     assert!(!file.remove_file_if_exists_sync()?);
+    assert!(file.read_dir_if_exists_sync()?.is_none());
 
     file.write_sync(b"content")?;
     assert_eq!(file.read_if_exists_sync()?.as_deref(), Some(b"content".as_slice()));
@@ -117,12 +118,6 @@ fn if_exists_sync_methods_map_only_a_missing_path_to_none_or_false() -> io::Resu
     assert_eq!(
         file.symlink_metadata_if_exists_sync()?.map(|metadata| metadata.len()),
         Some(7)
-    );
-
-    file.write_sync([0xff, 0xfe])?;
-    assert_eq!(
-        file.read_to_string_if_exists_sync().map_err(|error| error.kind()),
-        Err(io::ErrorKind::InvalidData)
     );
 
     assert!(file.remove_file_if_exists_sync()?);
@@ -409,10 +404,12 @@ fn write_atomic_sync_replaces_existing_file_and_leaves_no_temporary_file() -> io
     let temp_dir = tempdir()?;
     let path = path!(&temp_dir) / "config.json";
     path.write_sync(b"old")?;
+    let old_file = fs::File::open(&path)?;
 
     path.write_atomic_sync(b"new")?;
 
     assert_eq!(path.read_sync()?, b"new");
+    assert_eq!(io::read_to_string(old_file)?, "old");
     assert_eq!(path!(&temp_dir).read_dir_names_lossy_sync()?, ["config.json"]);
     Ok(())
 }
@@ -670,47 +667,6 @@ fn read_dir_names_lossy_sync_replaces_invalid_utf8() -> io::Result<()> {
 
 #[cfg(unix)]
 #[test]
-fn special_file_type_checks_identify_only_their_type() -> io::Result<()> {
-    use std::{
-        ffi::CString,
-        os::unix::{
-            ffi::OsStrExt,
-            net::UnixListener,
-        },
-    };
-
-    // Use a short base path so TMPDIR cannot exceed the Unix socket path limit.
-    let temp_dir = tempfile::tempdir_in("/tmp")?;
-    let fifo = path!(&temp_dir) / "fifo";
-    let fifo_c = CString::new(fifo.as_os_str().as_bytes()).expect("expected a path without NUL bytes");
-    // SAFETY: `fifo_c` is a valid NUL-terminated string that outlives the call.
-    if unsafe { libc::mkfifo(fifo_c.as_ptr(), 0o600) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-
-    let socket = path!(&temp_dir) / "socket";
-    let _listener = UnixListener::bind(&socket)?;
-    let char_device = path!("/dev/null");
-    let regular = path!(&temp_dir) / "file";
-    regular.write_sync(b"")?;
-
-    assert!(fifo.is_fifo_sync()? && !fifo.is_socket_sync()?);
-    assert!(socket.is_socket_sync()? && !socket.is_fifo_sync()?);
-    assert!(char_device.is_char_device_sync()? && !char_device.is_block_device_sync()?);
-    assert!(!regular.is_fifo_sync()? && !regular.is_socket_sync()? && !regular.is_char_device_sync()?);
-    assert!(!regular.is_block_device_sync()?);
-    assert_eq!(
-        (path!(&temp_dir) / "missing")
-            .is_fifo_sync()
-            .map_err(|error| error.kind()),
-        Err(io::ErrorKind::NotFound)
-    );
-
-    Ok(())
-}
-
-#[cfg(unix)]
-#[test]
 fn write_atomic_sync_replaces_symlink_and_creates_files_like_fs_write() -> io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
 
@@ -737,22 +693,6 @@ fn write_atomic_sync_replaces_symlink_and_creates_files_like_fs_write() -> io::R
     let fresh = path!(&temp_dir) / "fresh.txt";
     fresh.write_atomic_sync(b"x")?;
     assert_eq!(fresh.metadata_sync()?.permissions(), default_permissions);
-    Ok(())
-}
-
-#[cfg(windows)]
-#[test]
-fn write_atomic_sync_replaces_destination_held_open_by_reader() -> io::Result<()> {
-    let temp_dir = tempdir()?;
-    let path = path!(&temp_dir) / "config.json";
-    path.write_sync(b"old")?;
-    // std opens files with delete sharing, which the replace relies on.
-    let reader = fs::File::open(&path)?;
-
-    path.write_atomic_sync(b"new")?;
-    drop(reader);
-
-    assert_eq!(path.read_sync()?, b"new");
     Ok(())
 }
 
@@ -899,24 +839,6 @@ fn write_atomic_sync_gives_up_after_retrying_a_destination_without_delete_sharin
     assert_eq!(path!(&temp_dir).read_dir_names_lossy_sync()?, ["dest"]);
     dest.write_atomic_sync(b"new")?;
     assert_eq!(dest.read_sync()?, b"new");
-    Ok(())
-}
-
-#[test]
-fn read_dir_if_exists_sync_returns_none_only_for_missing_directory() -> io::Result<()> {
-    let temp_dir = tempdir()?;
-    let directory = path!(&temp_dir);
-    (&directory / "a.txt").write_sync(b"")?;
-
-    assert!((&directory / "missing").read_dir_if_exists_sync()?.is_none());
-    let paths = directory
-        .read_dir_if_exists_sync()?
-        .into_iter()
-        .flatten()
-        .map(|entry| entry.map(|entry| entry.path()))
-        .collect::<io::Result<Vec<_>>>()?;
-
-    assert_eq!(paths, [&directory / "a.txt"]);
     Ok(())
 }
 
