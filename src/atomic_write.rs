@@ -88,6 +88,7 @@ pub(crate) fn persist(source: &StdPath, dest: &StdPath) -> io::Result<()> {
 }
 
 #[derive(Debug)]
+#[must_use]
 pub(crate) struct TempGuard {
     pub(crate) path: Path,
     armed: bool,

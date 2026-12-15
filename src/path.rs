@@ -287,12 +287,11 @@ impl<P: AsRef<StdPath>> Div<P> for &Path {
 #[cfg(test)]
 mod tests {
     use std::{
-        collections::{
-            BTreeMap,
-            HashMap,
-        },
+        collections::BTreeMap,
         env,
     };
+
+    use foldhash::HashMap;
 
     use super::*;
     use crate::path;
@@ -347,7 +346,7 @@ mod tests {
         let key = path!("a/./b/");
         let query = StdPath::new("a//b");
 
-        assert_eq!(HashMap::from([(key.clone(), 1)]).get(query), Some(&1));
+        assert_eq!(HashMap::from_iter([(key.clone(), 1)]).get(query), Some(&1));
         assert_eq!(BTreeMap::from([(key, 1)]).get(query), Some(&1));
     }
 

@@ -283,6 +283,7 @@ windows-sys = { version = "0.101.0", features = ["Win32_Foundation"] }
 
 # Test/example/bench-only dependencies.
 [dev-dependencies]
+foldhash = "0.2.0"
 tempfile = "3.27.0"
 tokio = { version = "1.54.2", features = ["macros"] }
 
