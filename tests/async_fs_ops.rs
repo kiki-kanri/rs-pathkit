@@ -10,7 +10,6 @@ use pathkit::{
         AsyncReadDir,
     },
     path,
-    sync_fs_ops::SyncFsOps,
 };
 use tempfile::tempdir;
 
@@ -121,20 +120,21 @@ async fn persist_to_replaces_destination() -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 #[tokio::test]
-async fn write_atomic_with_prepare_panic_surfaces_as_io_error_and_temporary_file_removed() -> io::Result<()> {
+async fn mode_variants_set_the_exact_mode() -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
     let directory = tempdir()?;
-    let file = path!(&directory) / "config.json";
-    file.write(b"old").await?;
+    let dir = path!(&directory) / "a" / "b";
+    let file = &dir / "config";
 
-    let error = file
-        .write_atomic_with(b"new", |_| panic!("prepare panicked"))
-        .await
-        .expect_err("expected the prepare panic to surface as an I/O error");
+    dir.create_dir_all_with_mode(0o777).await?;
+    file.write_atomic_with_mode(b"new", 0o666).await?;
 
-    assert_eq!(error.kind(), io::ErrorKind::Other);
-    assert_eq!(file.read().await?, b"old");
-    assert_eq!(path!(&directory).read_dir_names_lossy().await?, ["config.json"]);
+    assert_eq!(dir.metadata().await?.permissions().mode() & 0o777, 0o777);
+    assert_eq!(file.read().await?, b"new");
+    assert_eq!(file.metadata().await?.permissions().mode() & 0o777, 0o666);
     Ok(())
 }
 
@@ -316,50 +316,6 @@ async fn link_methods_use_the_receiver_as_the_new_link() -> io::Result<()> {
         assert_eq!(soft.read().await?, b"second");
     }
 
-    Ok(())
-}
-
-#[test]
-fn dropping_an_in_flight_atomic_write_still_publishes_it() -> io::Result<()> {
-    use std::{
-        thread,
-        time::Duration,
-    };
-
-    let directory = tempdir()?;
-    let dest = path!(&directory) / "dest";
-    dest.write_sync(b"old")?;
-    let runtime = tokio::runtime::Builder::new_current_thread().build()?;
-
-    runtime.block_on(async {
-        let runtime_thread = thread::current().id();
-        let (started_tx, started_rx) = std::sync::mpsc::channel();
-        let (resume_tx, resume_rx) = std::sync::mpsc::channel();
-        let mut operation = dest.write_atomic_with(b"new", move |_| {
-            assert_ne!(
-                thread::current().id(),
-                runtime_thread,
-                "prepare blocked the runtime thread"
-            );
-
-            started_tx.send(()).map_err(io::Error::other)?;
-            resume_rx.recv().map_err(io::Error::other)
-        });
-
-        let started = tokio::task::spawn_blocking(move || started_rx.recv_timeout(Duration::from_secs(30)));
-        tokio::select! {
-            result = &mut operation => panic!("atomic write completed before prepare was released: {result:?}"),
-            result = started => result.expect("start task panicked").expect("expected prepare to start"),
-        }
-
-        drop(operation);
-        resume_tx.send(()).expect("expected the prepare callback to resume");
-    });
-
-    // Dropping the runtime waits for the blocking task to finish.
-    drop(runtime);
-    assert_eq!(dest.read_sync()?, b"new");
-    assert_eq!(path!(&directory).read_dir_names_lossy_sync()?, ["dest"]);
     Ok(())
 }
 

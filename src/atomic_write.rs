@@ -28,23 +28,44 @@ const TEMP_FILE_ATTEMPTS: u32 = 64;
 static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Keep the open file after the guard in bindings so early returns close it before cleanup.
-pub(crate) fn stage(dest: &StdPath) -> io::Result<(TempGuard, File, Option<fs::Permissions>)> {
-    let (guard, file) = create_temp_sibling(dest)?;
+///
+/// Returns the permissions the caller must apply before publication. `mode` is ignored off Unix.
+pub(crate) fn stage(dest: &StdPath, mode: Option<u32>) -> io::Result<(TempGuard, File, Option<fs::Permissions>)> {
+    if dest.file_name().is_none() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "atomic write path has no file name",
+        ));
+    }
 
     #[cfg(unix)]
-    let inherited = match crate::sync_fs_ops::none_if_not_found(fs::symlink_metadata(dest))? {
-        Some(metadata) if metadata.is_file() => {
-            use std::os::unix::fs::PermissionsExt;
+    let (create_mode, target) = {
+        use std::os::unix::fs::PermissionsExt;
 
-            Some(fs::Permissions::from_mode(metadata.permissions().mode() & 0o777))
-        },
-        _ => None,
+        // Owner read and write keep the temporary file writable by path; group and other bits
+        // never exceed the target, so the staged contents are not exposed more widely than requested.
+        // Special bits are left for the final chmod because writing clears setuid and setgid.
+        match mode {
+            Some(mode) => (mode & 0o777 | 0o600, Some(mode)),
+            None => match crate::sync_fs_ops::none_if_not_found(fs::symlink_metadata(dest))? {
+                Some(metadata) if metadata.is_file() => (0o600, Some(metadata.permissions().mode() & 0o777)),
+                // Matches `fs::write`, letting the umask or a default ACL decide.
+                _ => (0o666, None),
+            },
+        }
     };
 
     #[cfg(not(unix))]
-    let inherited = None;
+    let (create_mode, target) = {
+        let _ = mode;
+        (0, None)
+    };
 
-    Ok((guard, file, inherited))
+    let (guard, file) = create_temp_sibling(dest, create_mode)?;
+    #[cfg(unix)]
+    let target = target.map(<fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode);
+
+    Ok((guard, file, target))
 }
 
 #[derive(Clone, Copy)]
@@ -102,16 +123,12 @@ impl Drop for TempGuard {
     }
 }
 
-fn create_temp_sibling(dest: &StdPath) -> io::Result<(TempGuard, File)> {
+fn create_temp_sibling(
+    dest: &StdPath,
+    #[cfg_attr(not(unix), expect(unused_variables, reason = "Unix only"))] mode: u32,
+) -> io::Result<(TempGuard, File)> {
     #[cfg(unix)]
     use std::os::unix::fs::OpenOptionsExt;
-
-    if dest.file_name().is_none() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "atomic write path has no file name",
-        ));
-    }
 
     let parent = parent_or_current_dir(dest);
     let nanos = SystemTime::now()
@@ -121,7 +138,7 @@ fn create_temp_sibling(dest: &StdPath) -> io::Result<(TempGuard, File)> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
-    options.mode(0o600);
+    options.mode(mode);
 
     for _ in 0..TEMP_FILE_ATTEMPTS {
         let counter = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);

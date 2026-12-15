@@ -57,6 +57,11 @@ pub trait SyncFsOps {
     /// and [`io::ErrorKind::AlreadyExists`] if all temporary names tried are occupied.
     fn atomic_writer_sync(&self) -> io::Result<AtomicWriter>;
 
+    /// Like [`Self::atomic_writer_sync`], publishing with exactly `mode` as in
+    /// [`Self::write_atomic_with_mode_sync`].
+    #[cfg(unix)]
+    fn atomic_writer_with_mode_sync(&self, mode: u32) -> io::Result<AtomicWriter>;
+
     fn canonicalize_sync(&self) -> io::Result<Path>;
 
     #[cfg(unix)]
@@ -68,6 +73,13 @@ pub trait SyncFsOps {
     fn copy_file_sync(&self, dest: impl AsRef<StdPath>) -> io::Result<u64>;
 
     fn create_dir_all_sync(&self) -> io::Result<()>;
+
+    /// Sets exactly `mode` on each directory this call creates, regardless of the umask or a
+    /// default ACL. Existing directories keep their permissions. A directory is created with
+    /// `mode` reduced by the umask or default ACL before being set, so it is never more permissive
+    /// than `mode`.
+    #[cfg(unix)]
+    fn create_dir_all_with_mode_sync(&self, mode: u32) -> io::Result<()>;
 
     fn create_dir_sync(&self) -> io::Result<()>;
 
@@ -113,7 +125,7 @@ pub trait SyncFsOps {
     /// Syncs the source file before moving it with [`fs::rename`]. Keep the source name bound to
     /// the same file throughout the operation. On Windows, the source must be writable so its
     /// buffers can be flushed. Only the destination directory is synced on Unix. See
-    /// [`Self::write_atomic_with_sync`] for publication errors and retries.
+    /// [`Self::write_atomic_sync`] for publication errors and retries.
     ///
     /// # Errors
     ///
@@ -166,14 +178,10 @@ pub trait SyncFsOps {
     /// creates an empty file at a missing target.
     fn touch_sync(&self) -> io::Result<()>;
 
-    /// Uses the replacement behavior documented in [`Self::write_atomic_with_sync`].
-    fn write_atomic_sync(&self, contents: impl AsRef<[u8]>) -> io::Result<()>;
-
-    /// Runs `prepare` after setting the temporary sibling's permissions and before writing any
-    /// contents. `prepare` may change metadata in place and must leave the file and its contents intact.
+    /// Writes a temporary sibling and renames it over the destination.
     ///
-    /// On Unix the replacement copies the existing regular file's `0o777` permission bits and
-    /// retains the temporary file's owner. Creation requests `0o600`, subject to the umask or
+    /// On Unix the replacement copies an existing regular file's `0o777` permission bits but not
+    /// its ACL or owner. A new file requests `0o666`, like [`fs::write`], subject to the umask or
     /// default ACL. On Windows the temporary file inherits the directory ACL.
     ///
     /// Readers see the old file or the fully written replacement. The staged file is synced before
@@ -184,11 +192,13 @@ pub trait SyncFsOps {
     /// directory for reading first and syncs it after the destination changes, so syncing the
     /// directory can fail after replacement. On Windows rename retries sharing, lock, and
     /// access-denied errors for about one second.
-    fn write_atomic_with_sync(
-        &self,
-        contents: impl AsRef<[u8]>,
-        prepare: impl FnOnce(&Path) -> io::Result<()>,
-    ) -> io::Result<()>;
+    fn write_atomic_sync(&self, contents: impl AsRef<[u8]>) -> io::Result<()>;
+
+    /// Like [`Self::write_atomic_sync`], but the published file has exactly `mode`, regardless of
+    /// the destination's previous permissions, the umask, or a default ACL. The staged contents
+    /// are never more accessible to the group or others than `mode` allows.
+    #[cfg(unix)]
+    fn write_atomic_with_mode_sync(&self, contents: impl AsRef<[u8]>, mode: u32) -> io::Result<()>;
 
     fn write_json_pretty_atomic_sync<T: Serialize + ?Sized>(&self, data: &T) -> serde_json::Result<()>;
 
@@ -199,22 +209,12 @@ pub trait SyncFsOps {
 
 impl<P: FsPath + ?Sized> SyncFsOps for P {
     fn atomic_writer_sync(&self) -> io::Result<AtomicWriter> {
-        let dest = self.as_ref();
-        let (temp, file, permissions) = atomic_write::stage(dest)?;
-        let inherited = match permissions {
-            Some(inherited) => Some(InheritedMode {
-                created: file.metadata()?.permissions(),
-                inherited,
-            }),
-            None => None,
-        };
+        AtomicWriter::stage(self.as_ref(), None)
+    }
 
-        Ok(AtomicWriter {
-            file,
-            dest: Path::from(dest),
-            temp,
-            inherited,
-        })
+    #[cfg(unix)]
+    fn atomic_writer_with_mode_sync(&self, mode: u32) -> io::Result<AtomicWriter> {
+        AtomicWriter::stage(self.as_ref(), Some(mode))
     }
 
     fn canonicalize_sync(&self) -> io::Result<Path> {
@@ -237,6 +237,11 @@ impl<P: FsPath + ?Sized> SyncFsOps for P {
 
     fn create_dir_all_sync(&self) -> io::Result<()> {
         fs::create_dir_all(self)
+    }
+
+    #[cfg(unix)]
+    fn create_dir_all_with_mode_sync(&self, mode: u32) -> io::Result<()> {
+        create_dir_all_with_mode(self.as_ref(), mode)
     }
 
     fn create_dir_sync(&self) -> io::Result<()> {
@@ -433,23 +438,12 @@ impl<P: FsPath + ?Sized> SyncFsOps for P {
     }
 
     fn write_atomic_sync(&self, contents: impl AsRef<[u8]>) -> io::Result<()> {
-        self.write_atomic_with_sync(contents, |_| Ok(()))
+        write_atomic(self.as_ref(), contents.as_ref(), None)
     }
 
-    fn write_atomic_with_sync(
-        &self,
-        contents: impl AsRef<[u8]>,
-        prepare: impl FnOnce(&Path) -> io::Result<()>,
-    ) -> io::Result<()> {
-        let dest = self.as_ref();
-        let (temp, mut file, inherited) = atomic_write::stage(dest)?;
-        if let Some(mode) = inherited {
-            file.set_permissions(mode)?;
-        }
-
-        prepare(&temp.path)?;
-        file.write_all(contents.as_ref())?;
-        atomic_write::publish(file, temp, dest, PublishMode::Replace)
+    #[cfg(unix)]
+    fn write_atomic_with_mode_sync(&self, contents: impl AsRef<[u8]>, mode: u32) -> io::Result<()> {
+        write_atomic(self.as_ref(), contents.as_ref(), Some(mode))
     }
 
     fn write_json_pretty_atomic_sync<T: Serialize + ?Sized>(&self, data: &T) -> serde_json::Result<()> {
@@ -500,25 +494,43 @@ impl PathEntry {
 
 /// Writes remain in a temporary sibling until commit. Dropping the writer attempts to remove it.
 ///
-/// On Unix the inherited permissions described in [`SyncFsOps::write_atomic_with_sync`] are
-/// applied at commit if the temporary permissions still match their initial value. This allows
-/// writes by path even when the destination's mode is read-only.
+/// On Unix the permissions described in [`SyncFsOps::write_atomic_sync`] and
+/// `write_atomic_with_mode_sync` are applied at commit if the temporary permissions
+/// still match their initial value. This allows writes by path even when the final mode is read-only.
 #[derive(Debug)]
 pub struct AtomicWriter {
     // Close the file before the temporary path is removed by the guard.
     file: File,
     dest: Path,
     temp: TempGuard,
-    inherited: Option<InheritedMode>,
+    target: Option<TargetMode>,
 }
 
 #[derive(Debug)]
-struct InheritedMode {
+struct TargetMode {
     created: Permissions,
-    inherited: Permissions,
+    target: Permissions,
 }
 
 impl AtomicWriter {
+    fn stage(dest: &StdPath, mode: Option<u32>) -> io::Result<Self> {
+        let (temp, file, target) = atomic_write::stage(dest, mode)?;
+        let target = match target {
+            Some(target) => Some(TargetMode {
+                created: file.metadata()?.permissions(),
+                target,
+            }),
+            None => None,
+        };
+
+        Ok(Self {
+            file,
+            dest: Path::from(dest),
+            temp,
+            target,
+        })
+    }
+
     /// Writes through this path must be in place so commit syncs and publishes the same file.
     pub fn path(&self) -> &Path {
         &self.temp.path
@@ -532,7 +544,7 @@ impl AtomicWriter {
         &mut self.file
     }
 
-    /// Publishes using the replacement behavior in [`SyncFsOps::write_atomic_with_sync`].
+    /// Publishes using the replacement behavior in [`SyncFsOps::write_atomic_sync`].
     pub fn commit(self) -> io::Result<()> {
         self.finish(PublishMode::Replace)
     }
@@ -546,10 +558,10 @@ impl AtomicWriter {
     }
 
     fn finish(self, publish_mode: PublishMode) -> io::Result<()> {
-        if let Some(mode) = self.inherited
+        if let Some(mode) = self.target
             && self.file.metadata()?.permissions() == mode.created
         {
-            self.file.set_permissions(mode.inherited)?;
+            self.file.set_permissions(mode.target)?;
         }
 
         atomic_write::publish(self.file, self.temp, &self.dest, publish_mode)
@@ -574,6 +586,38 @@ impl Iterator for ReadDir {
 
     fn next(&mut self) -> Option<Self::Item> {
         self.0.next().map(|entry| entry.map(PathEntry))
+    }
+}
+
+pub(crate) fn write_atomic(dest: &StdPath, contents: &[u8], mode: Option<u32>) -> io::Result<()> {
+    let (temp, mut file, target) = atomic_write::stage(dest, mode)?;
+    file.write_all(contents)?;
+    // After writing, which would clear setuid and setgid.
+    if let Some(target) = target {
+        file.set_permissions(target)?;
+    }
+
+    atomic_write::publish(file, temp, dest, PublishMode::Replace)
+}
+
+#[cfg(unix)]
+fn create_dir_all_with_mode(path: &StdPath, mode: u32) -> io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+
+    if path.as_os_str().is_empty() || path.is_dir() {
+        return Ok(());
+    }
+
+    if let Some(parent) = path.parent() {
+        create_dir_all_with_mode(parent, mode)?;
+    }
+
+    match fs::DirBuilder::new().mode(mode).create(path) {
+        // Creation applies the umask or default ACL; setting afterwards makes the mode exact.
+        Ok(()) => fs::set_permissions(path, Permissions::from_mode(mode)),
+        // Another process created it concurrently.
+        Err(_) if path.is_dir() => Ok(()),
+        Err(error) => Err(error),
     }
 }
 

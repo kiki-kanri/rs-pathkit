@@ -417,34 +417,46 @@ fn write_atomic_sync_replaces_existing_file_and_leaves_no_temporary_file() -> io
     Ok(())
 }
 
+#[cfg(unix)]
 #[test]
-fn write_atomic_with_sync_prepares_empty_sibling_temporary_file() -> io::Result<()> {
+fn write_atomic_with_mode_sync_sets_the_exact_mode_on_new_and_replaced_files() -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
     let temp_dir = tempdir()?;
-    let path = path!(&temp_dir) / "secret.key";
+    let path = path!(&temp_dir) / "config";
 
-    path.write_atomic_with_sync(b"secret", |temp_path| {
-        assert_ne!(temp_path, &path);
-        assert_eq!(temp_path.parent(), path.parent());
-        assert_eq!(temp_path.metadata_sync()?.len(), 0);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
+    // Group and other write bits are outside common umasks, so they show the mode is not masked.
+    path.write_atomic_with_mode_sync(b"new", 0o666)?;
+    assert_eq!(path.read_sync()?, b"new");
+    assert_eq!(path.metadata_sync()?.permissions().mode() & 0o777, 0o666);
 
-            assert_eq!(temp_path.metadata_sync()?.permissions().mode() & 0o077, 0);
-            temp_path.chmod_sync(0o640)?;
-        }
+    path.write_atomic_with_mode_sync(b"newer", 0o400)?;
+    assert_eq!(path.read_sync()?, b"newer");
+    assert_eq!(path.metadata_sync()?.permissions().mode() & 0o777, 0o400);
 
-        Ok(())
-    })?;
+    path.write_atomic_with_mode_sync(b"setuid", 0o4755)?;
+    assert_eq!(path.metadata_sync()?.permissions().mode() & 0o7777, 0o4755);
+    assert_eq!(path!(&temp_dir).read_dir_names_lossy_sync()?, ["config"]);
+    Ok(())
+}
 
-    assert_eq!(path.read_sync()?, b"secret");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
+#[cfg(unix)]
+#[test]
+fn create_dir_all_with_mode_sync_sets_the_exact_mode_only_on_created_directories() -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
 
-        assert_eq!(path.metadata_sync()?.permissions().mode() & 0o777, 0o640);
-    }
+    let temp_dir = tempdir()?;
+    let existing = path!(&temp_dir) / "existing";
+    existing.create_dir_sync()?;
+    existing.chmod_sync(0o700)?;
+    let leaf = &existing / "a" / "b";
 
+    leaf.create_dir_all_with_mode_sync(0o777)?;
+    leaf.create_dir_all_with_mode_sync(0o700)?;
+
+    assert_eq!(existing.metadata_sync()?.permissions().mode() & 0o777, 0o700);
+    assert_eq!((&existing / "a").metadata_sync()?.permissions().mode() & 0o777, 0o777);
+    assert_eq!(leaf.metadata_sync()?.permissions().mode() & 0o777, 0o777);
     Ok(())
 }
 
@@ -460,49 +472,6 @@ fn write_atomic_sync_keeps_existing_destination_mode() -> io::Result<()> {
 
     path.write_atomic_sync(b"new")?;
     assert_eq!(path.metadata_sync()?.permissions().mode() & 0o777, 0o644);
-
-    path.write_atomic_with_sync(b"newer", |temp_path| {
-        assert_eq!(temp_path.metadata_sync()?.permissions().mode() & 0o777, 0o644);
-        temp_path.chmod_sync(0o600)
-    })?;
-
-    assert_eq!(path.metadata_sync()?.permissions().mode() & 0o777, 0o600);
-    Ok(())
-}
-
-#[test]
-fn write_atomic_with_sync_removes_temporary_file_and_keeps_old_content_on_failure() -> io::Result<()> {
-    let temp_dir = tempdir()?;
-    let path = path!(&temp_dir) / "config.json";
-    path.write_sync(b"old")?;
-
-    let error = path
-        .write_atomic_with_sync(b"new", |_| Err(io::Error::other("prepare failed")))
-        .expect_err("expected prepare error");
-
-    assert_eq!(error.kind(), io::ErrorKind::Other);
-    assert_eq!(path.read_sync()?, b"old");
-    assert_eq!(path!(&temp_dir).read_dir_names_lossy_sync()?, ["config.json"]);
-    Ok(())
-}
-
-#[test]
-fn write_atomic_with_sync_removes_temporary_file_on_panic() -> io::Result<()> {
-    use std::panic::{
-        AssertUnwindSafe,
-        catch_unwind,
-    };
-
-    let temp_dir = tempdir()?;
-    let path = path!(&temp_dir) / "config.json";
-
-    let result = catch_unwind(AssertUnwindSafe(|| {
-        path.write_atomic_with_sync(b"new", |_| panic!("prepare panicked"))
-    }));
-
-    let panic = result.expect_err("prepare must unwind through the synchronous writer");
-    assert_eq!(panic.downcast_ref::<&str>(), Some(&"prepare panicked"));
-    assert_eq!(path!(&temp_dir).read_dir_names_lossy_sync()?.len(), 0);
     Ok(())
 }
 
@@ -742,7 +711,7 @@ fn special_file_type_checks_identify_only_their_type() -> io::Result<()> {
 
 #[cfg(unix)]
 #[test]
-fn write_atomic_sync_replaces_symlink_and_creates_private_files() -> io::Result<()> {
+fn write_atomic_sync_replaces_symlink_and_creates_files_like_fs_write() -> io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
 
     let temp_dir = tempdir()?;
@@ -751,10 +720,10 @@ fn write_atomic_sync_replaces_symlink_and_creates_private_files() -> io::Result<
     target.write_sync(b"old")?;
     target.chmod_sync(0o644)?;
     link.symlink_to_sync(&target)?;
-    let private_permissions = fs::OpenOptions::new()
+    let default_permissions = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .mode(0o600)
+        .mode(0o666)
         .open(temp_dir.path().join("control.txt"))?
         .metadata()?
         .permissions();
@@ -762,12 +731,12 @@ fn write_atomic_sync_replaces_symlink_and_creates_private_files() -> io::Result<
     link.write_atomic_sync(b"new")?;
     assert!(!link.is_symlink_sync()?);
     assert_eq!(link.read_sync()?, b"new");
-    assert_eq!(link.metadata_sync()?.permissions(), private_permissions);
+    assert_eq!(link.metadata_sync()?.permissions(), default_permissions);
     assert_eq!(target.read_sync()?, b"old");
 
     let fresh = path!(&temp_dir) / "fresh.txt";
     fresh.write_atomic_sync(b"x")?;
-    assert_eq!(fresh.metadata_sync()?.permissions(), private_permissions);
+    assert_eq!(fresh.metadata_sync()?.permissions(), default_permissions);
     Ok(())
 }
 
@@ -1050,6 +1019,26 @@ fn atomic_writer_keeps_temp_writable_by_path_and_applies_read_only_mode_at_commi
 
     assert_eq!(dest.read_sync()?, b"new");
     assert_eq!(dest.metadata_sync()?.permissions().mode() & 0o777, 0o400);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn atomic_writer_with_mode_keeps_temp_writable_by_path_and_applies_mode_at_commit() -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp_dir = tempdir()?;
+    let dest = path!(&temp_dir) / "secret";
+    dest.write_sync(b"old")?;
+    dest.chmod_sync(0o644)?;
+
+    let writer = dest.atomic_writer_with_mode_sync(0o4500)?;
+    assert_eq!(writer.path().metadata_sync()?.permissions().mode() & 0o077, 0);
+    writer.path().write_sync(b"new")?;
+    writer.commit()?;
+
+    assert_eq!(dest.read_sync()?, b"new");
+    assert_eq!(dest.metadata_sync()?.permissions().mode() & 0o7777, 0o4500);
     Ok(())
 }
 

@@ -44,9 +44,9 @@ use crate::{
 
 /// Async counterparts of [`SyncFsOps`]. Direct filesystem wrappers use [`tokio::fs`].
 ///
-/// `empty_dir`, `touch`, `write_atomic*`, `write_json_pretty_atomic`, `persist_to`, and `chown`
-/// each run their filesystem work in one Tokio blocking task. That task runs `prepare` when supplied
-/// and reports panics as [`io::Error`]. `write_atomic*` copy `contents` before submitting the task.
+/// `create_dir_all_with_mode`, `empty_dir`, `touch`, `write_atomic*`, `write_json_pretty_atomic`,
+/// `persist_to`, and `chown` each run their filesystem work in one Tokio blocking task and report
+/// its panics as [`io::Error`]. `write_atomic*` copy `contents` before submitting the task.
 /// JSON serialization and deserialization run on the polling thread.
 ///
 /// On a borrowed [`std::path::Path`], inherent methods take precedence. Use
@@ -73,6 +73,10 @@ pub trait AsyncFsOps {
     async fn copy_file(&self, dest: impl AsRef<StdPath> + Send) -> io::Result<u64>;
 
     async fn create_dir_all(&self) -> io::Result<()>;
+
+    /// See [`SyncFsOps::create_dir_all_with_mode_sync`].
+    #[cfg(unix)]
+    async fn create_dir_all_with_mode(&self, mode: u32) -> io::Result<()>;
 
     async fn create_dir(&self) -> io::Result<()>;
 
@@ -155,13 +159,12 @@ pub trait AsyncFsOps {
 
     async fn touch(&self) -> io::Result<()>;
 
+    /// See [`SyncFsOps::write_atomic_sync`].
     async fn write_atomic(&self, contents: impl AsRef<[u8]> + Send) -> io::Result<()>;
 
-    async fn write_atomic_with(
-        &self,
-        contents: impl AsRef<[u8]> + Send,
-        prepare: impl for<'a> FnOnce(&'a Path) -> io::Result<()> + Send + 'static,
-    ) -> io::Result<()>;
+    /// See [`SyncFsOps::write_atomic_with_mode_sync`].
+    #[cfg(unix)]
+    async fn write_atomic_with_mode(&self, contents: impl AsRef<[u8]> + Send, mode: u32) -> io::Result<()>;
 
     async fn write_json_pretty_atomic<T: Serialize + Sync + ?Sized>(&self, data: &T) -> serde_json::Result<()>;
 
@@ -192,6 +195,11 @@ impl<P: FsPath + Sync + ?Sized> AsyncFsOps for P {
 
     async fn create_dir_all(&self) -> io::Result<()> {
         fs::create_dir_all(self).await
+    }
+
+    #[cfg(unix)]
+    async fn create_dir_all_with_mode(&self, mode: u32) -> io::Result<()> {
+        run_blocking(self.as_ref(), move |path| path.create_dir_all_with_mode_sync(mode)).await
     }
 
     async fn create_dir(&self) -> io::Result<()> {
@@ -361,19 +369,16 @@ impl<P: FsPath + Sync + ?Sized> AsyncFsOps for P {
     }
 
     async fn write_atomic(&self, contents: impl AsRef<[u8]> + Send) -> io::Result<()> {
-        write_atomic_owned(self.as_ref(), contents.as_ref().to_vec(), |_| Ok(())).await
+        write_atomic_owned(self.as_ref(), contents.as_ref().to_vec(), None).await
     }
 
-    async fn write_atomic_with(
-        &self,
-        contents: impl AsRef<[u8]> + Send,
-        prepare: impl for<'a> FnOnce(&'a Path) -> io::Result<()> + Send + 'static,
-    ) -> io::Result<()> {
-        write_atomic_owned(self.as_ref(), contents.as_ref().to_vec(), prepare).await
+    #[cfg(unix)]
+    async fn write_atomic_with_mode(&self, contents: impl AsRef<[u8]> + Send, mode: u32) -> io::Result<()> {
+        write_atomic_owned(self.as_ref(), contents.as_ref().to_vec(), Some(mode)).await
     }
 
     async fn write_json_pretty_atomic<T: Serialize + Sync + ?Sized>(&self, data: &T) -> serde_json::Result<()> {
-        write_atomic_owned(self.as_ref(), serde_json::to_vec_pretty(data)?, |_| Ok(()))
+        write_atomic_owned(self.as_ref(), serde_json::to_vec_pretty(data)?, None)
             .await
             .map_err(serde_json::Error::io)
     }
@@ -430,12 +435,11 @@ impl AsyncPathEntry {
     }
 }
 
-async fn write_atomic_owned(
-    path: &StdPath,
-    contents: Vec<u8>,
-    prepare: impl FnOnce(&Path) -> io::Result<()> + Send + 'static,
-) -> io::Result<()> {
-    run_blocking(path, move |path| path.write_atomic_with_sync(contents, prepare)).await
+async fn write_atomic_owned(path: &StdPath, contents: Vec<u8>, mode: Option<u32>) -> io::Result<()> {
+    run_blocking(path, move |path| {
+        crate::sync_fs_ops::write_atomic(path, &contents, mode)
+    })
+    .await
 }
 
 async fn run_blocking<T: Send + 'static>(
