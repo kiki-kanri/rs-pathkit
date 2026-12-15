@@ -1,5 +1,70 @@
 # Changelog
 
+## v5.0.0
+
+[compare changes](https://github.com/kiki-kanri/rs-pathkit/compare/v4.1.0...v5.0.0)
+
+### 🚀 Enhancements
+
+- **scripts:** Add cargo tools installer ([f46d52c](https://github.com/kiki-kanri/rs-pathkit/commit/f46d52c))
+- **scripts:** Add Windows MSVC cross-compile tooling ([2a242a7](https://github.com/kiki-kanri/rs-pathkit/commit/2a242a7))
+- **scripts:** Add lint script ([5f699a7](https://github.com/kiki-kanri/rs-pathkit/commit/5f699a7))
+- **fs:** ⚠️  Honor umask and default ACLs in atomic writes and add exact-mode variants ([f39dc0f](https://github.com/kiki-kanri/rs-pathkit/commit/f39dc0f))
+- **fs:** ⚠️  Add safe cleanup of interrupted atomic writes ([e825cce](https://github.com/kiki-kanri/rs-pathkit/commit/e825cce))
+
+### 🩹 Fixes
+
+- **scripts:** Skip the Cargo upgrade in a workspace without packages ([828a2e1](https://github.com/kiki-kanri/rs-pathkit/commit/828a2e1))
+- **scripts:** Drop the partial clone's .git before installing Mordant ([dcd885d](https://github.com/kiki-kanri/rs-pathkit/commit/dcd885d))
+- **scripts:** Let Dylint's driver build accept the profile rustflags the lint fix sets ([c5bc4e8](https://github.com/kiki-kanri/rs-pathkit/commit/c5bc4e8))
+
+### 💅 Refactors
+
+- Rewrite dependency upgrader in TypeScript ([e2e06bd](https://github.com/kiki-kanri/rs-pathkit/commit/e2e06bd))
+- Move the scripts onto the consolidated kit API ([50233c4](https://github.com/kiki-kanri/rs-pathkit/commit/50233c4))
+
+### 📖 Documentation
+
+- **fs:** Consolidate atomic write docs and prune redundant tests ([6394c7c](https://github.com/kiki-kanri/rs-pathkit/commit/6394c7c))
+
+### 📦 Build
+
+- Default release profile to thin LTO with unwind ([8c5f65b](https://github.com/kiki-kanri/rs-pathkit/commit/8c5f65b))
+- Install Mordant from the Bun repository ([d0bbe72](https://github.com/kiki-kanri/rs-pathkit/commit/d0bbe72))
+
+### 🏡 Chore
+
+- **vscode:** Run clippy for rust-analyzer checks ([d7b194b](https://github.com/kiki-kanri/rs-pathkit/commit/d7b194b))
+- Update editorconfig ([0a91b81](https://github.com/kiki-kanri/rs-pathkit/commit/0a91b81))
+- Update fam script ([67a0667](https://github.com/kiki-kanri/rs-pathkit/commit/67a0667))
+- **scripts:** Unify the shell script header ([ff3bb11](https://github.com/kiki-kanri/rs-pathkit/commit/ff3bb11))
+- Remove bundled scripts and tidy cargo comments ([f584d04](https://github.com/kiki-kanri/rs-pathkit/commit/f584d04))
+- Set up scripts-kit tooling ([3b382ee](https://github.com/kiki-kanri/rs-pathkit/commit/3b382ee))
+- Address scripts-kit setup review ([c7b66f6](https://github.com/kiki-kanri/rs-pathkit/commit/c7b66f6))
+- **release:** Run changelogen and version lookup with the pinned Bun ([a24a8ee](https://github.com/kiki-kanri/rs-pathkit/commit/a24a8ee))
+- Upgrade deps ([06497f1](https://github.com/kiki-kanri/rs-pathkit/commit/06497f1))
+- Lint code ([e9c3661](https://github.com/kiki-kanri/rs-pathkit/commit/e9c3661))
+- Upgrade deps ([855b0b5](https://github.com/kiki-kanri/rs-pathkit/commit/855b0b5))
+- Upgrade deps ([95c231e](https://github.com/kiki-kanri/rs-pathkit/commit/95c231e))
+- Upgrade deps ([3d34a87](https://github.com/kiki-kanri/rs-pathkit/commit/3d34a87))
+- Upgrade deps ([39c1b9c](https://github.com/kiki-kanri/rs-pathkit/commit/39c1b9c))
+- **lint:** Deny self-named module files and std hash collections ([a119994](https://github.com/kiki-kanri/rs-pathkit/commit/a119994))
+- Upgrade deps ([cc69ff1](https://github.com/kiki-kanri/rs-pathkit/commit/cc69ff1))
+- Satisfy lint rules in tests and TempGuard ([038e517](https://github.com/kiki-kanri/rs-pathkit/commit/038e517))
+
+### 🤖 CI
+
+- Lint scripts in the checks job ([de759eb](https://github.com/kiki-kanri/rs-pathkit/commit/de759eb))
+
+#### ⚠️ Breaking Changes
+
+- **fs:** ⚠️  Honor umask and default ACLs in atomic writes and add exact-mode variants ([f39dc0f](https://github.com/kiki-kanri/rs-pathkit/commit/f39dc0f))
+- **fs:** ⚠️  Add safe cleanup of interrupted atomic writes ([e825cce](https://github.com/kiki-kanri/rs-pathkit/commit/e825cce))
+
+### ❤️ Contributors
+
+- Kiki-kanri
+
 ## v4.1.0
 
 [compare changes](https://github.com/kiki-kanri/rs-pathkit/compare/v4.0.5...v4.1.0)
