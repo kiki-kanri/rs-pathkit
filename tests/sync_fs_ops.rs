@@ -456,6 +456,36 @@ fn create_dir_all_with_mode_sync_sets_the_exact_mode_only_on_created_directories
 
 #[cfg(unix)]
 #[test]
+fn concurrent_create_dir_all_with_mode_sync_calls_all_succeed() -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp_dir = tempdir()?;
+    for index in 0..32 {
+        let leaf = path!(&temp_dir) / index.to_string() / "a" / "b";
+        let barrier = Barrier::new(4);
+        thread::scope(|scope| {
+            let handles: Vec<_> = (0..4)
+                .map(|_| {
+                    scope.spawn(|| {
+                        barrier.wait();
+                        leaf.create_dir_all_with_mode_sync(0o751)
+                    })
+                })
+                .collect();
+
+            handles
+                .into_iter()
+                .try_for_each(|handle| handle.join().expect("create_dir_all worker panicked"))
+        })?;
+
+        assert_eq!(leaf.metadata_sync()?.permissions().mode() & 0o777, 0o751);
+    }
+
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
 fn create_dir_all_with_mode_sync_accepts_an_empty_path_but_rejects_a_file() -> io::Result<()> {
     let file = NamedTempFile::new()?;
 
