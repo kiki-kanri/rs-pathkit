@@ -41,10 +41,6 @@ use crate::{
 
 /// Synchronous filesystem operations for [`Path`] and [`std::path::Path`].
 ///
-/// Direct filesystem wrappers use the corresponding [`std::fs`] functions. `copy_file_sync`
-/// calls [`fs::copy`], `try_exists_sync` calls [`fs::exists`], and `open*` use
-/// [`File::open`] and [`OpenOptions::open`].
-///
 /// - Metadata and type checks follow symlinks unless they query the link itself. A missing path is
 ///   an error for type checks.
 /// - Directory collection methods preserve filesystem iteration order and fail on the first entry error.
@@ -71,10 +67,8 @@ pub trait SyncFsOps {
 
     fn create_dir_all_sync(&self) -> io::Result<()>;
 
-    /// Sets exactly `mode` on each directory this call creates, regardless of the umask or a
-    /// default ACL. Existing directories keep their permissions. A directory is created with
-    /// `mode` reduced by the umask or default ACL before being set, so it is never more permissive
-    /// than `mode`.
+    /// Newly created directories start with `mode` restricted by the umask or default ACL,
+    /// then receive exactly `mode`. Existing directories keep their permissions.
     #[cfg(unix)]
     fn create_dir_all_with_mode_sync(&self, mode: u32) -> io::Result<()>;
 
@@ -132,14 +126,13 @@ pub trait SyncFsOps {
 
     fn read_dir_entries_sync(&self) -> io::Result<Vec<PathEntry>>;
 
-    /// Removes temporary files left in this directory by interrupted atomic writes and returns
-    /// how many were removed. Safe to call while other writers are active: a live writer keeps its
-    /// temporary file locked with `flock` on Unix and open on Windows, and such files are skipped.
-    /// Files that are in use, cannot be opened for writing because of their permissions, or cannot
-    /// be locked are skipped too. Network filesystems may not propagate locks between clients.
+    /// Removes regular files with reserved names in this directory and returns the count.
+    /// On Unix, cleanup requires write access and an exclusive `flock`. An open file without
+    /// a lock can still be removed. Network filesystems may not propagate locks between clients.
+    /// On Windows, any open handle prevents the exclusive open required for cleanup.
     ///
-    /// A cleanup racing a writer between closing its staged file and publishing it makes that
-    /// write fail with [`io::ErrorKind::NotFound`], leaving the destination unchanged.
+    /// Writers protect their staged files until close. Removal between close and publication
+    /// makes the write fail with [`io::ErrorKind::NotFound`], leaving the destination unchanged.
     ///
     /// Temporary names match `.pathkit-{a}-{b}-{c}.tmp`, where `a` and `b` have 1 to 8 and `c` 1 to
     /// 16 lowercase hexadecimal digits.
@@ -208,7 +201,7 @@ pub trait SyncFsOps {
     ///
     /// Returns [`io::ErrorKind::InvalidInput`] for a destination without a file name or named like
     /// a temporary file (see [`Self::remove_stale_atomic_writes_sync`]), and
-    /// [`io::ErrorKind::AlreadyExists`] if all temporary names tried are occupied.
+    /// [`io::ErrorKind::AlreadyExists`] if no temporary name could be claimed within the retry limit.
     fn write_atomic_sync(&self, contents: impl AsRef<[u8]>) -> io::Result<()>;
 
     /// Like [`Self::write_atomic_sync`], but the published file has exactly `mode`, regardless of
@@ -515,9 +508,9 @@ impl PathEntry {
 
 /// Writes remain in a temporary sibling until commit. Dropping the writer attempts to remove it.
 ///
-/// On Unix the permissions described in [`SyncFsOps::write_atomic_sync`] and
-/// `write_atomic_with_mode_sync` are applied at commit if the temporary permissions
-/// still match their initial value. This allows writes by path even when the final mode is read-only.
+/// On Unix, commit applies the requested or inherited mode only if the temporary permissions
+/// still match their initial value. The temporary file requests owner write access even for a
+/// read-only destination, subject to the umask or default ACL.
 #[derive(Debug)]
 pub struct AtomicWriter {
     // Close the file before the temporary path is removed by the guard.
@@ -572,9 +565,8 @@ impl AtomicWriter {
 
     /// Publishes through [`fs::hard_link`], which requires filesystem support and returns
     /// [`io::ErrorKind::AlreadyExists`] for an existing destination.
-    /// A temporary name can survive a successful commit if unlinking it fails; it is then removed by
-    /// [`SyncFsOps::remove_stale_atomic_writes_sync`]. On Unix, an error
-    /// syncing the parent directory is reported after the destination link exists.
+    /// If unlinking the temporary name fails, [`SyncFsOps::remove_stale_atomic_writes_sync`]
+    /// can remove it later. On Unix, syncing the parent directory can fail after publication.
     pub fn commit_noclobber(self) -> io::Result<()> {
         self.finish(PublishMode::NoClobber)
     }
@@ -614,7 +606,6 @@ impl Iterator for ReadDir {
 pub(crate) fn write_atomic(dest: &StdPath, contents: &[u8], mode: Option<u32>) -> io::Result<()> {
     let (temp, mut file, target) = atomic_write::stage(dest, mode)?;
     file.write_all(contents)?;
-    // After writing, which would clear setuid and setgid.
     if let Some(target) = target {
         file.set_permissions(target)?;
     }
@@ -635,7 +626,6 @@ fn create_dir_all_with_mode(path: &StdPath, mode: u32) -> io::Result<()> {
     }
 
     match fs::DirBuilder::new().mode(mode).create(path) {
-        // Creation applies the umask or default ACL; setting afterwards makes the mode exact.
         Ok(()) => fs::set_permissions(path, Permissions::from_mode(mode)),
         // Another process created it concurrently.
         Err(_) if path.is_dir() => Ok(()),

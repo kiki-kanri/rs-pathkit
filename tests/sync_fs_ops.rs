@@ -1,10 +1,17 @@
 use std::{
+    ffi::{
+        OsStr,
+        OsString,
+    },
     fs,
     io::{
         self,
         Write,
     },
-    path::Path as StdPath,
+    path::{
+        Path as StdPath,
+        PathBuf,
+    },
     sync::Barrier,
     thread,
 };
@@ -31,8 +38,19 @@ const _: fn() = || {
 
     fn owned_path<
         T: std::ops::Deref<Target = StdPath>
-            + AsRef<std::ffi::OsStr>
-            + AsRef<std::path::PathBuf>
+            + std::borrow::Borrow<StdPath>
+            + AsRef<Path>
+            + AsRef<StdPath>
+            + AsRef<OsStr>
+            + AsRef<PathBuf>
+            + From<PathBuf>
+            + Into<PathBuf>
+            + From<OsString>
+            + From<String>
+            + for<'a> From<&'a PathBuf>
+            + for<'a> From<&'a StdPath>
+            + for<'a> From<&'a OsStr>
+            + for<'a> From<&'a str>
             + serde::Serialize
             + serde::de::DeserializeOwned,
     >() {
@@ -57,18 +75,6 @@ const _: fn() = || {
 };
 
 #[test]
-fn copy_file_sync_copies_from_the_receiver_to_the_destination() -> io::Result<()> {
-    let temp_dir = tempdir()?;
-    let source = path!(&temp_dir) / "source.txt";
-    let destination = path!(&temp_dir) / "copy.txt";
-    fs::write(&source, b"payload")?;
-
-    assert_eq!(source.as_path().copy_file_sync(&destination)?, 7);
-    assert_eq!(fs::read(&destination)?, b"payload");
-    Ok(())
-}
-
-#[test]
 fn hard_link_to_and_rename_use_the_correct_paths() -> io::Result<()> {
     let temp_dir = tempdir()?;
     let source = path!(&temp_dir) / "source.txt";
@@ -88,7 +94,7 @@ fn hard_link_to_and_rename_use_the_correct_paths() -> io::Result<()> {
 
 #[cfg(unix)]
 #[test]
-fn symlink_to_stores_target_as_given_and_is_reported_as_symlink() -> io::Result<()> {
+fn dangling_symlink_preserves_relative_target_and_only_has_link_metadata() -> io::Result<()> {
     let temp_dir = tempdir()?;
     let link = path!(&temp_dir) / "link.txt";
 
@@ -96,6 +102,12 @@ fn symlink_to_stores_target_as_given_and_is_reported_as_symlink() -> io::Result<
 
     assert!(link.is_symlink_sync()?);
     assert_eq!(link.read_link_sync()?, path!("missing.txt"));
+    assert!(link.metadata_if_exists_sync()?.is_none());
+    assert!(
+        link.symlink_metadata_if_exists_sync()?
+            .is_some_and(|metadata| metadata.file_type().is_symlink())
+    );
+
     Ok(())
 }
 
@@ -112,6 +124,8 @@ fn if_exists_sync_methods_map_only_a_missing_path_to_none_or_false() -> io::Resu
     assert!(file.read_dir_if_exists_sync()?.is_none());
 
     file.write_sync(b"content")?;
+    let mut entries = temp_dir.path().read_dir_if_exists_sync()?.expect("existing directory");
+    assert_eq!(entries.next().expect("file entry")?.path(), file);
     assert_eq!(file.read_if_exists_sync()?.as_deref(), Some(b"content".as_slice()));
     assert_eq!(file.read_to_string_if_exists_sync()?.as_deref(), Some("content"));
     assert_eq!(file.metadata_if_exists_sync()?.map(|metadata| metadata.len()), Some(7));
@@ -155,22 +169,6 @@ fn if_exists_sync_methods_propagate_errors_other_than_not_found() -> io::Result<
             assert_eq!(result.map_err(|error| error.kind()), Err(expected), "{method}");
         }
     }
-
-    Ok(())
-}
-
-#[cfg(unix)]
-#[test]
-fn dangling_symlink_has_symlink_metadata_but_no_metadata() -> io::Result<()> {
-    let temp_dir = tempdir()?;
-    let link = path!(&temp_dir) / "link";
-    link.symlink_to_sync(path!(&temp_dir) / "missing")?;
-
-    assert!(link.metadata_if_exists_sync()?.is_none());
-    assert!(
-        link.symlink_metadata_if_exists_sync()?
-            .is_some_and(|metadata| metadata.file_type().is_symlink())
-    );
 
     Ok(())
 }
@@ -422,10 +420,9 @@ fn write_atomic_with_mode_sync_sets_the_exact_mode_on_new_and_replaced_files() -
     let temp_dir = tempdir()?;
     let path = path!(&temp_dir) / "config";
 
-    // Group and other write bits are outside common umasks, so they show the mode is not masked.
-    path.write_atomic_with_mode_sync(b"new", 0o666)?;
+    path.write_atomic_with_mode_sync(b"new", 0o452)?;
     assert_eq!(path.read_sync()?, b"new");
-    assert_eq!(path.metadata_sync()?.permissions().mode() & 0o777, 0o666);
+    assert_eq!(path.metadata_sync()?.permissions().mode() & 0o777, 0o452);
 
     path.write_atomic_with_mode_sync(b"newer", 0o400)?;
     assert_eq!(path.read_sync()?, b"newer");
@@ -448,27 +445,43 @@ fn create_dir_all_with_mode_sync_sets_the_exact_mode_only_on_created_directories
     existing.chmod_sync(0o700)?;
     let leaf = &existing / "a" / "b";
 
-    leaf.create_dir_all_with_mode_sync(0o777)?;
+    leaf.create_dir_all_with_mode_sync(0o773)?;
     leaf.create_dir_all_with_mode_sync(0o700)?;
 
     assert_eq!(existing.metadata_sync()?.permissions().mode() & 0o777, 0o700);
-    assert_eq!((&existing / "a").metadata_sync()?.permissions().mode() & 0o777, 0o777);
-    assert_eq!(leaf.metadata_sync()?.permissions().mode() & 0o777, 0o777);
+    assert_eq!((&existing / "a").metadata_sync()?.permissions().mode() & 0o777, 0o773);
+    assert_eq!(leaf.metadata_sync()?.permissions().mode() & 0o777, 0o773);
     Ok(())
 }
 
 #[cfg(unix)]
 #[test]
-fn write_atomic_sync_keeps_existing_destination_mode() -> io::Result<()> {
+fn create_dir_all_with_mode_sync_accepts_an_empty_path_but_rejects_a_file() -> io::Result<()> {
+    let file = NamedTempFile::new()?;
+
+    StdPath::new("").create_dir_all_with_mode_sync(0o751)?;
+    assert_eq!(
+        file.path()
+            .create_dir_all_with_mode_sync(0o751)
+            .map_err(|error| error.kind()),
+        Err(io::ErrorKind::AlreadyExists)
+    );
+
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn write_atomic_sync_inherits_access_bits_without_setuid() -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
 
     let temp_dir = tempdir()?;
     let path = path!(&temp_dir) / "config.json";
     path.write_sync(b"old")?;
-    path.chmod_sync(0o644)?;
+    path.chmod_sync(0o4751)?;
 
     path.write_atomic_sync(b"new")?;
-    assert_eq!(path.metadata_sync()?.permissions().mode() & 0o777, 0o644);
+    assert_eq!(path.metadata_sync()?.permissions().mode() & 0o7777, 0o751);
     Ok(())
 }
 
@@ -650,10 +663,7 @@ fn read_dir_helpers_collect_all_entries() -> io::Result<()> {
 #[cfg(target_os = "linux")]
 #[test]
 fn read_dir_names_lossy_sync_replaces_invalid_utf8() -> io::Result<()> {
-    use std::{
-        ffi::OsStr,
-        os::unix::ffi::OsStrExt,
-    };
+    use std::os::unix::ffi::OsStrExt;
 
     let temp_dir = tempdir()?;
     let directory = path!(&temp_dir);
@@ -668,21 +678,13 @@ fn read_dir_names_lossy_sync_replaces_invalid_utf8() -> io::Result<()> {
 #[cfg(unix)]
 #[test]
 fn write_atomic_sync_replaces_symlink_and_creates_files_like_fs_write() -> io::Result<()> {
-    use std::os::unix::fs::OpenOptionsExt;
-
     let temp_dir = tempdir()?;
     let target = path!(&temp_dir) / "target.txt";
     let link = path!(&temp_dir) / "link.txt";
-    target.write_sync(b"old")?;
-    target.chmod_sync(0o644)?;
+    fs::write(&target, b"old")?;
+    let default_permissions = target.metadata_sync()?.permissions();
+    target.chmod_sync(0o751)?;
     link.symlink_to_sync(&target)?;
-    let default_permissions = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o666)
-        .open(temp_dir.path().join("control.txt"))?
-        .metadata()?
-        .permissions();
 
     link.write_atomic_sync(b"new")?;
     assert!(!link.is_symlink_sync()?);
@@ -968,26 +970,48 @@ fn atomic_writer_with_mode_keeps_temp_writable_by_path_and_applies_mode_at_commi
 fn remove_stale_atomic_writes_sync_removes_only_unused_temporary_files() -> io::Result<()> {
     let temp_dir = tempdir()?;
     let dir = path!(&temp_dir);
-    let orphan = &dir / ".pathkit-1-2-3.tmp";
-    orphan.write_sync(b"orphan")?;
-    let unrelated = [".pathkit-1-2.tmp", ".pathkit-1-2-3.tmp.bak", ".pathkit-g-2-3.tmp"];
+    let orphans = [".pathkit-0-0-0.tmp", ".pathkit-ffffffff-ffffffff-ffffffffffffffff.tmp"];
+    for name in orphans {
+        (&dir / name).write_sync(b"orphan")?;
+    }
+
+    let unrelated = [
+        ".pathkit-1-2.tmp",
+        ".pathkit-1-2-3.tmp.bak",
+        ".pathkit-g-2-3.tmp",
+        ".pathkit-A-2-3.tmp",
+        ".pathkit-1--3.tmp",
+        ".pathkit-1-2-3-4.tmp",
+        ".pathkit-123456789-2-3.tmp",
+        ".pathkit-1-123456789-3.tmp",
+        ".pathkit-1-2-123456789abcdef01.tmp",
+    ];
+
     for name in unrelated {
         (&dir / name).write_sync(b"keep")?;
     }
 
     (&dir / ".pathkit-4-5-6.tmp").create_dir_sync()?;
     let writer = (&dir / "dest").atomic_writer_sync()?;
+    let staged = writer.path().clone();
 
-    assert_eq!(dir.remove_stale_atomic_writes_sync()?, 1);
-    assert!(!orphan.try_exists_sync()?);
-    assert!(writer.path().is_file_sync()?);
+    assert_eq!(dir.remove_stale_atomic_writes_sync()?, orphans.len());
+    for name in orphans {
+        assert!(!(&dir / name).try_exists_sync()?, "{name}");
+    }
+
+    assert!(staged.is_file_sync()?);
     assert!((&dir / ".pathkit-4-5-6.tmp").is_dir_sync()?);
     for name in unrelated {
-        assert!((&dir / name).is_file_sync()?);
+        assert_eq!((&dir / name).read_sync()?, b"keep", "{name}");
     }
 
     writer.commit()?;
     assert_eq!((&dir / "dest").read_sync()?, b"");
+
+    staged.write_sync(b"interrupted")?;
+    assert_eq!(dir.remove_stale_atomic_writes_sync()?, 1);
+    assert!(!staged.try_exists_sync()?);
     Ok(())
 }
 
@@ -1008,7 +1032,16 @@ fn temporary_file_names_are_rejected_as_destinations() -> io::Result<()> {
         Err(io::ErrorKind::InvalidInput)
     );
 
-    assert!(source.is_file_sync()?);
+    #[cfg(windows)]
+    assert_eq!(
+        (path!(&temp_dir) / ".pathkit-1-2-3.tmp. ")
+            .write_atomic_sync(b"x")
+            .map_err(|error| error.kind()),
+        Err(io::ErrorKind::InvalidInput)
+    );
+
+    assert_eq!(source.read_sync()?, b"x");
+    assert!(!dest.try_exists_sync()?);
     Ok(())
 }
 

@@ -30,9 +30,7 @@ use crate::Path;
 const TEMP_FILE_ATTEMPTS: u32 = 64;
 static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-/// Keep the open file after the guard in bindings so early returns close it before cleanup.
-///
-/// Returns the permissions the caller must apply before publication. `mode` is ignored off Unix.
+/// Bind the file after the guard so early returns close it before cleanup.
 pub(crate) fn stage(dest: &StdPath, mode: Option<u32>) -> io::Result<(TempGuard, File, Option<fs::Permissions>)> {
     if dest.file_name().is_none() {
         return Err(io::Error::new(
@@ -47,14 +45,11 @@ pub(crate) fn stage(dest: &StdPath, mode: Option<u32>) -> io::Result<(TempGuard,
     let (create_mode, target) = {
         use std::os::unix::fs::PermissionsExt;
 
-        // Owner read and write keep the temporary file writable by path; group and other bits
-        // never exceed the target, so the staged contents are not exposed more widely than requested.
-        // Special bits are left for the final chmod because writing clears setuid and setgid.
+        // Defer special bits until after writing, which can clear setuid and setgid.
         match mode {
             Some(mode) => (mode & 0o777 | 0o600, Some(mode)),
             None => match crate::sync_fs_ops::none_if_not_found(fs::symlink_metadata(dest))? {
                 Some(metadata) if metadata.is_file() => (0o600, Some(metadata.permissions().mode() & 0o777)),
-                // Matches `fs::write`, letting the umask or a default ACL decide.
                 _ => (0o666, None),
             },
         }
@@ -79,8 +74,8 @@ pub(crate) enum PublishMode {
     NoClobber,
 }
 
-/// The file is closed before publication: an open writable handle would make executing the
-/// destination fail on Linux and block Windows readers that deny write sharing.
+/// An open writable handle would prevent execution on Linux and block Windows readers
+/// that deny write sharing.
 pub(crate) fn publish(file: File, mut guard: TempGuard, dest: &StdPath, mode: PublishMode) -> io::Result<()> {
     file.sync_all()?;
     drop(file);
@@ -89,7 +84,6 @@ pub(crate) fn publish(file: File, mut guard: TempGuard, dest: &StdPath, mode: Pu
             PublishMode::Replace => rename_retrying(&guard.path, dest)?,
             PublishMode::NoClobber => {
                 fs::hard_link(&guard.path, dest)?;
-                // A leftover name is unlocked, so `remove_stale` clears it.
                 let _ = fs::remove_file(&guard.path);
             },
         }
@@ -141,8 +135,6 @@ pub(crate) fn remove_stale(dir: &StdPath) -> io::Result<usize> {
     Ok(removed)
 }
 
-/// While the staged file stays open, [`remove_stale`] can tell it from an orphan: on Unix it holds
-/// an `flock` lock; on Windows the open handle itself blocks the exclusive open used for cleanup.
 #[derive(Debug)]
 #[must_use]
 pub(crate) struct TempGuard {
@@ -221,7 +213,7 @@ fn is_temp_name(name: &OsStr) -> bool {
     hex(parts.next(), 8) && hex(parts.next(), 8) && hex(parts.next(), 16) && parts.next().is_none()
 }
 
-/// Cleanup deletes any unlocked file with a temporary name, so such names are never published.
+/// Cleanup cannot distinguish a published file with a reserved name from an orphan.
 fn check_not_reserved(dest: &StdPath) -> io::Result<()> {
     // Win32 paths drop trailing periods and spaces from the final component.
     #[cfg(windows)]
@@ -243,7 +235,7 @@ fn check_not_reserved(dest: &StdPath) -> io::Result<()> {
     Ok(())
 }
 
-/// Locks a newly created temporary file and checks that a cleaner did not remove its name first.
+/// A cleaner can unlink the file between creation and locking.
 #[cfg(unix)]
 fn claim(file: &File, path: &StdPath) -> io::Result<bool> {
     match file.try_lock() {
@@ -254,7 +246,6 @@ fn claim(file: &File, path: &StdPath) -> io::Result<bool> {
     }
 }
 
-/// The handle opened at creation already blocks the exclusive open used for cleanup.
 #[cfg(not(unix))]
 #[expect(clippy::unnecessary_wraps, reason = "Shares the Unix signature")]
 fn claim(_file: &File, _path: &StdPath) -> io::Result<bool> {
@@ -294,7 +285,6 @@ fn remove_if_orphan(path: &StdPath) -> io::Result<bool> {
         },
     };
 
-    // No sharing fails while any handle, including a live writer's, is open; closing deletes it.
     let result = OpenOptions::new()
         .access_mode(DELETE)
         .share_mode(0)

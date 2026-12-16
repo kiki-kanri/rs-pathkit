@@ -26,7 +26,7 @@ use serde::{
 };
 
 /// Comparison and hashing follow [`PathBuf`] components. The `/` operator follows [`Path::join`].
-/// As with [`std::path::Path::with_extension`], a path separator in an extension causes a panic.
+/// [`Path::with_extension`] and [`Path::with_added_extension`] panic if the extension contains a path separator.
 ///
 /// Serialization requires UTF-8. [`fmt::Display`] replaces invalid Unicode with `U+FFFD`.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, AsRef, From, Into)]
@@ -375,6 +375,7 @@ mod tests {
             (b"./x", b"/a//b", b"/a/b/x"),
             (b"x", b"/", b"/x"),
             (b"x", b"/base/", b"/base/x"),
+            (b"\xffdir/.hidden/", b"/base/", b"/base/\xffdir/.hidden"),
             (b"..", b"/", b"/"),
             (b"a/..", b"", b""),
             (b"...", b"", b"..."),

@@ -129,12 +129,12 @@ async fn mode_variants_set_the_exact_mode() -> io::Result<()> {
     let dir = path!(&directory) / "a" / "b";
     let file = &dir / "config";
 
-    dir.create_dir_all_with_mode(0o777).await?;
-    file.write_atomic_with_mode(b"new", 0o666).await?;
+    dir.create_dir_all_with_mode(0o731).await?;
+    file.write_atomic_with_mode(b"new", 0o652).await?;
 
-    assert_eq!(dir.metadata().await?.permissions().mode() & 0o777, 0o777);
+    assert_eq!(dir.metadata().await?.permissions().mode() & 0o777, 0o731);
     assert_eq!(file.read().await?, b"new");
-    assert_eq!(file.metadata().await?.permissions().mode() & 0o777, 0o666);
+    assert_eq!(file.metadata().await?.permissions().mode() & 0o777, 0o652);
     Ok(())
 }
 
