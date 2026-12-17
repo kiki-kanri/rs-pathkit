@@ -16,14 +16,12 @@ A pathlib-style `Path` for Rust with sync and optional async (Tokio) filesystem 
 cargo add pathkit
 ```
 
+<!-- Drop this section if the crate has no optional features. -->
 ## Features
 
-No features are enabled by default.
+No features are enabled by default; `full` enables all of them.
 
-| Feature | Enables |
-| --- | --- |
-| `full` | Every feature below |
-| `async-fs-ops` | Enables `AsyncFsOps` and async directory iteration. Requires a Tokio runtime. |
+`async-fs-ops` adds Tokio-based async operations and needs a Tokio runtime.
 
 ## License
 
@@ -31,7 +29,7 @@ No features are enabled by default.
 
 <!-- Badges -->
 [codecov-href]: https://codecov.io/gh/kiki-kanri/rs-pathkit
-[codecov-src]: https://codecov.io/gh/kiki-kanri/rs-pathkit/graph/badge.svg?token=qEBTmimZmx
+[codecov-src]: https://codecov.io/gh/kiki-kanri/rs-pathkit/graph/badge.svg
 
 [license-href]: https://github.com/kiki-kanri/rs-pathkit/blob/main/LICENSE
 [license-src]: https://img.shields.io/github/license/kiki-kanri/rs-pathkit?colorA=18181b&colorB=28cf8d&style=flat
