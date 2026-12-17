@@ -1,5 +1,44 @@
 # Changelog
 
+## v5.1.0
+
+[compare changes](https://github.com/kiki-kanri/rs-pathkit/compare/v5.0.0...v5.1.0)
+
+### 🚀 Enhancements
+
+- **lint:** Require each publishable crate to ship the workspace LICENSE ([d1d3e82](https://github.com/kiki-kanri/rs-pathkit/commit/d1d3e82))
+
+### 🩹 Fixes
+
+- Verify publish before pushing release and fail on unreadable publish-age ([f3efd3c](https://github.com/kiki-kanri/rs-pathkit/commit/f3efd3c))
+- **release:** Stage a tracked Cargo.lock with the version bump ([c2a6d5e](https://github.com/kiki-kanri/rs-pathkit/commit/c2a6d5e))
+- **upgrade-dependencies:** Respect rust-version and keep prerelease requirements ([a3ba3e6](https://github.com/kiki-kanri/rs-pathkit/commit/a3ba3e6))
+
+### 📖 Documentation
+
+- **readme:** Reduce the features section to one line and drop the codecov badge token ([a3a1a61](https://github.com/kiki-kanri/rs-pathkit/commit/a3a1a61))
+
+### 🏡 Chore
+
+- Upgrade deps ([34251b3](https://github.com/kiki-kanri/rs-pathkit/commit/34251b3))
+- Update coverage and coverage-generate alias ([7357524](https://github.com/kiki-kanri/rs-pathkit/commit/7357524))
+- Upgrade deps ([3f9af54](https://github.com/kiki-kanri/rs-pathkit/commit/3f9af54))
+- Upgrade deps ([c0c40d8](https://github.com/kiki-kanri/rs-pathkit/commit/c0c40d8))
+- Upgrade deps ([a0517b1](https://github.com/kiki-kanri/rs-pathkit/commit/a0517b1))
+
+### ✅ Tests
+
+- Strengthen fs ops tests and condense docs ([3571d1b](https://github.com/kiki-kanri/rs-pathkit/commit/3571d1b))
+- Cover atomic writes to a bare file name and concurrent create_dir_all_with_mode ([5f86ee6](https://github.com/kiki-kanri/rs-pathkit/commit/5f86ee6))
+
+### 🤖 CI
+
+- Upload coverage as Codecov JSON instead of LCOV ([306cc53](https://github.com/kiki-kanri/rs-pathkit/commit/306cc53))
+
+### ❤️ Contributors
+
+- Kiki-kanri
+
 ## v5.0.0
 
 [compare changes](https://github.com/kiki-kanri/rs-pathkit/compare/v4.1.0...v5.0.0)
