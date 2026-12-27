@@ -1,5 +1,35 @@
 # Changelog
 
+## v5.2.0
+
+[compare changes](https://github.com/kiki-kanri/rs-pathkit/compare/v5.1.0...v5.2.0)
+
+### 🚀 Enhancements
+
+- **lint:** Add -p to limit Rust checks and fixes to given crates ([9c43a76](https://github.com/kiki-kanri/rs-pathkit/commit/9c43a76))
+
+### 🩹 Fixes
+
+- **scripts:** Type Requirement.rustVersion for exactOptionalPropertyTypes ([79fc120](https://github.com/kiki-kanri/rs-pathkit/commit/79fc120))
+- **lint:** Skip the LICENSE check when no crate is publishable ([aab9856](https://github.com/kiki-kanri/rs-pathkit/commit/aab9856))
+
+### 💅 Refactors
+
+- Apply lint fixes ([be763fe](https://github.com/kiki-kanri/rs-pathkit/commit/be763fe))
+
+### 🏡 Chore
+
+- **cargo:** Note which features full leaves out ([dc8bbb1](https://github.com/kiki-kanri/rs-pathkit/commit/dc8bbb1))
+- Upgrade deps ([83eb090](https://github.com/kiki-kanri/rs-pathkit/commit/83eb090))
+- **scripts:** Bump Mordant to oven-sh/bun@e48351a ([ea4a061](https://github.com/kiki-kanri/rs-pathkit/commit/ea4a061))
+- Upgrade deps ([3c30d7d](https://github.com/kiki-kanri/rs-pathkit/commit/3c30d7d))
+- Update `mordantRev` ([aafcb29](https://github.com/kiki-kanri/rs-pathkit/commit/aafcb29))
+- Upgrade deps ([83451ae](https://github.com/kiki-kanri/rs-pathkit/commit/83451ae))
+
+### ❤️ Contributors
+
+- Kiki-kanri
+
 ## v5.1.0
 
 [compare changes](https://github.com/kiki-kanri/rs-pathkit/compare/v5.0.0...v5.1.0)
