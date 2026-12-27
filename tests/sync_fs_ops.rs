@@ -859,10 +859,10 @@ fn write_atomic_sync_gives_up_after_retrying_a_destination_without_delete_sharin
         .write_atomic_sync(b"new")
         .expect_err("open reader prevented replacement");
 
-    assert!(matches!(
+    std::assert_matches!(
         error.raw_os_error().and_then(|code| u32::try_from(code).ok()),
         Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION)
-    ));
+    );
 
     assert!(started.elapsed() >= Duration::from_millis(900));
     drop(lock);

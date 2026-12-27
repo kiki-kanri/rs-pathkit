@@ -36,9 +36,8 @@ use crate::{
     atomic_write,
     path::FsPath,
     sync_fs_ops::{
+        self,
         SyncFsOps,
-        name_lossy,
-        none_if_not_found,
     },
 };
 
@@ -257,7 +256,7 @@ impl<P: FsPath + Sync + ?Sized> AsyncFsOps for P {
     }
 
     async fn metadata_if_exists(&self) -> io::Result<Option<Metadata>> {
-        none_if_not_found(fs::metadata(self).await)
+        sync_fs_ops::none_if_not_found(fs::metadata(self).await)
     }
 
     async fn metadata(&self) -> io::Result<Metadata> {
@@ -282,7 +281,7 @@ impl<P: FsPath + Sync + ?Sized> AsyncFsOps for P {
     }
 
     async fn read_dir_if_exists(&self) -> io::Result<Option<AsyncReadDir>> {
-        none_if_not_found(fs::read_dir(self).await.map(AsyncReadDir))
+        sync_fs_ops::none_if_not_found(fs::read_dir(self).await.map(AsyncReadDir))
     }
 
     async fn read_dir(&self) -> io::Result<AsyncReadDir> {
@@ -298,7 +297,7 @@ impl<P: FsPath + Sync + ?Sized> AsyncFsOps for P {
     }
 
     async fn read_dir_names_lossy(&self) -> io::Result<Vec<String>> {
-        collect_dir(self.as_ref(), |entry| name_lossy(entry.file_name())).await
+        collect_dir(self.as_ref(), |entry| sync_fs_ops::name_lossy(entry.file_name())).await
     }
 
     async fn read_dir_paths(&self) -> io::Result<Vec<Path>> {
@@ -306,7 +305,7 @@ impl<P: FsPath + Sync + ?Sized> AsyncFsOps for P {
     }
 
     async fn read_if_exists(&self) -> io::Result<Option<Vec<u8>>> {
-        none_if_not_found(fs::read(self).await)
+        sync_fs_ops::none_if_not_found(fs::read(self).await)
     }
 
     async fn read_json<T: DeserializeOwned>(&self) -> serde_json::Result<T> {
@@ -322,7 +321,7 @@ impl<P: FsPath + Sync + ?Sized> AsyncFsOps for P {
     }
 
     async fn read_to_string_if_exists(&self) -> io::Result<Option<String>> {
-        none_if_not_found(fs::read_to_string(self).await)
+        sync_fs_ops::none_if_not_found(fs::read_to_string(self).await)
     }
 
     async fn read_to_string(&self) -> io::Result<String> {
@@ -338,7 +337,7 @@ impl<P: FsPath + Sync + ?Sized> AsyncFsOps for P {
     }
 
     async fn remove_file_if_exists(&self) -> io::Result<bool> {
-        Ok(none_if_not_found(fs::remove_file(self).await)?.is_some())
+        Ok(sync_fs_ops::none_if_not_found(fs::remove_file(self).await)?.is_some())
     }
 
     async fn remove_file(&self) -> io::Result<()> {
@@ -360,7 +359,7 @@ impl<P: FsPath + Sync + ?Sized> AsyncFsOps for P {
     }
 
     async fn symlink_metadata_if_exists(&self) -> io::Result<Option<Metadata>> {
-        none_if_not_found(fs::symlink_metadata(self).await)
+        sync_fs_ops::none_if_not_found(fs::symlink_metadata(self).await)
     }
 
     async fn symlink_metadata(&self) -> io::Result<Metadata> {
@@ -439,10 +438,7 @@ impl AsyncPathEntry {
 }
 
 async fn write_atomic_owned(path: &StdPath, contents: Vec<u8>, mode: Option<u32>) -> io::Result<()> {
-    run_blocking(path, move |path| {
-        crate::sync_fs_ops::write_atomic(path, &contents, mode)
-    })
-    .await
+    run_blocking(path, move |path| sync_fs_ops::write_atomic(path, &contents, mode)).await
 }
 
 async fn run_blocking<T: Send + 'static>(
